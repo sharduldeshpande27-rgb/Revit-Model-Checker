@@ -1,0 +1,6 @@
+title:
+  en_us: "Model\nChecker"
+tooltip:
+  en_us: "Checks one or more .rvt files without saving them: blank model, sheets, purgeable elements, model groups, unused view templates and filters, 3D views, Revit and CAD links (loaded or unloaded, attachment or overlay, absolute or relative path), warnings and errors. Models are opened detached and never saved. Results can be exported to Excel. Needs Revit 2024 or newer."
+context: zero-doc
+min_revit_version: 2024
