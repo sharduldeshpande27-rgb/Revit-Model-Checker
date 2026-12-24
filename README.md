@@ -25,7 +25,7 @@ You don't have to open the models yourself, but the tool does open each one in t
 
 ## Requirements
 
-- Revit 2024 or newer (purgeable elements use `Document.GetUnusedElements`)
+- Revit 2024 or newer
 
 ## Install
 
