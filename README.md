@@ -29,12 +29,12 @@ You don't have to open the models yourself, but the tool does open each one in t
 
 ## Install
 
-With the pyRevit Extensions Manager: search for **Model Checker**, then install and reload pyRevit.
+With the pyRevit Extensions Manager: search for **ModelChecker**, then install and reload pyRevit.
 
 Or from the command line:
 
 ```
-pyrevit extend ui "Model Checker" https://github.com/sharduldeshpande27-rgb/Revit-Model-Checker.git
+pyrevit extend ui "ModelChecker" https://github.com/sharduldeshpande27-rgb/Revit-Model-Checker.git
 ```
 
 ## Use
