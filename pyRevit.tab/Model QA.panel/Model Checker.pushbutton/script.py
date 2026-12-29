@@ -3,19 +3,26 @@
 Results show in the output window and can be exported to Excel."""
 from __future__ import unicode_literals
 
+import json
 import math
 import os
 import re
+import time
 import zipfile
 
 from pyrevit import DB, HOST_APP, forms, script
 from System import Action
 from System.Collections.Generic import HashSet
-from System.Windows import Thickness, VerticalAlignment, Visibility
-from System.Windows.Controls import Button, Orientation, StackPanel, TextBlock
+from System.Windows import GridLength, Thickness, VerticalAlignment, Visibility
+from System.Windows.Controls import (Button, Grid, Orientation, RowDefinition,
+                                     StackPanel, TextBlock)
 from System.Windows.Input import Cursors
 from System.Windows.Media import Brushes
 from System.Windows.Threading import DispatcherPriority
+
+# Keeps the script alive after it ends, so the Export results button on the
+# results page still works. pyRevit reads this when it loads.
+__persistentengine__ = True
 
 # A model with this many modelled elements or fewer is flagged as blank
 BLANK_THRESHOLD = 20
@@ -1368,39 +1375,44 @@ def section_html(title, items, count=None, note="", bullets=False,
                 "".join(li_html(i, bullets) for i in items)))
 
 
-def model_sections(r):
-    """All the sections of one model, in the order shown."""
+def section_list(r):
+    """The sections of one model, in the order shown: (title, items, options)."""
     chosen = r.get("chosen", {})
 
     def picked(key):
         return chosen.get(key) and r.get("x_" + key) is not None
 
-    out = ""
+    out = []
     if picked("info"):
-        out += section_html("Project Information", r["x_info"])
-    out += section_html("Sheets", r["sheet_names"])
-    out += section_html("3D views", r["view_names"])
-    out += section_html("Revit links", r["link_names"])
-    out += section_html("CAD links", r["cad_link_names"])
+        out.append(("Project Information", r["x_info"], {}))
+    out.append(("Sheets", r["sheet_names"], {}))
+    out.append(("3D views", r["view_names"], {}))
+    out.append(("Revit links", r["link_names"], {}))
+    out.append(("CAD links", r["cad_link_names"], {}))
     for key, title in (("levels", "Levels"), ("grids", "Grids"),
                        ("coords", "Coordinates")):
         if picked(key):
             found = r["x_" + key]
-            out += section_html(title, found["rows"], count=found["count"],
-                                matches=found["matches"])
+            out.append((title, found["rows"], {"count": found["count"],
+                                               "matches": found["matches"]}))
     if picked("rooms"):
-        out += section_html("Rooms", r["x_rooms"], bullets=True)
+        out.append(("Rooms", r["x_rooms"], {"bullets": True}))
     if picked("phases"):
-        out += section_html("Model Elements in phase", r["x_phases"])
+        out.append(("Model Elements in phase", r["x_phases"], {}))
     if picked("options"):
-        out += section_html("Design options", r["x_options"])
+        out.append(("Design options", r["x_options"], {}))
     if picked("generic"):
-        out += section_html("Generic model families", r["x_generic"])
+        out.append(("Generic model families", r["x_generic"], {}))
     if picked("worksets"):
-        out += section_html(
-            "Worksets &amp; count of elements", r["x_worksets"],
-            note="Model is not workshared" if r.get("not_workshared") else "")
+        out.append(("Worksets & count of elements", r["x_worksets"], {
+            "note": "Model is not workshared" if r.get("not_workshared") else ""}))
     return out
+
+
+def model_sections(r):
+    """All the sections of one model as HTML."""
+    return "".join(section_html(esc(title), items, **options)
+                   for title, items, options in section_list(r))
 
 
 def print_blocks(output, results):
@@ -1450,7 +1462,7 @@ def print_blocks(output, results):
                     note, model_sections(r)))
 
 
-def show_report(output, results):
+def show_report(output, results, button_id=None):
     output.print_html(
         "<h1 style=\"{}font-size:24px; font-weight:600; color:{}; "
         "margin:0 0 16px 0\">Revit File Checker</h1>".format(FONT, NAVY))
@@ -1478,6 +1490,8 @@ def show_report(output, results):
         "<table style='border-collapse:collapse; border:1px solid #cfcfcf'>"
         "<tr>{}</tr>{}</table>".format(head, rows))
 
+    if button_id:
+        output.print_html(export_button_html(button_id))
     print_blocks(output, results)
 
 
@@ -1630,6 +1644,292 @@ def export_excel(results, path):
         os.startfile(path)
 
 
+# ---------------------------------------------------------------- export button
+EXPORT_FORMATS = (("xlsx", "Excel workbook (.xlsx)"), ("csv", "CSV (.csv)"),
+                  ("html", "Web page (.html)"), ("txt", "Text file (.txt)"),
+                  ("json", "JSON data (.json)"))
+EXPORT_CHANNEL = "modelchecker-export"
+KEEP_ALIVE = []  # event handlers must outlive the script
+
+# Opens or closes the format list; the next click anywhere closes it
+MENU_TOGGLE = ("var m=this.nextElementSibling;"
+               "if(m.style.display=='none'){{m.style.display='block';"
+               "setTimeout(function(){{document.onclick=function(){{"
+               "m.style.display='none';document.onclick=null;}};}},0);}}"
+               "else{{m.style.display='none';}}")
+# Newer pyRevit (Edge window): the page sends the choice to the script.
+# In the older window this does nothing and the script listens for the click.
+MENU_PICK = ("if(window.chrome&amp;&amp;window.chrome.webview){{"
+             "window.chrome.webview.postMessage("
+             "{{channel:'{}',id:'{}',format:'{}'}});}}")
+
+
+def export_button_html(button_id):
+    """Export results button with its list of formats (no links: a link would
+    make the results window try to open a page)."""
+    items = "".join(
+        "<div id='{0}-{1}' onclick=\"{2}\" style='padding:8px 10px; "
+        "cursor:pointer; color:#1f2937'>{3}</div>".format(
+            button_id, ext, MENU_PICK.format(EXPORT_CHANNEL, button_id, ext), label)
+        for ext, label in EXPORT_FORMATS)
+    return ("<div style='{}position:relative; margin:14px 0 0 0; font-size:12px'>"
+            "<span onclick=\"{}\" style='display:inline-block; padding:8px 16px; "
+            "background:{}; color:#fff; font-weight:600; border-radius:6px; "
+            "cursor:pointer'>Export results &#9662;</span>"
+            "<div style='display:none; position:absolute; left:0; top:36px; "
+            "z-index:50; width:230px; background:#fff; border:1px solid #bbb; "
+            "border-radius:6px; padding:4px'>{}</div></div>".format(
+                FONT, MENU_TOGGLE.format(), NAVY, items))
+
+
+def flat_rows(r):
+    """Everything in one model's box: [section, group, name, value, error]."""
+    rows = []
+    for title, items, options in section_list(r):
+        group = ""
+        if not items and options.get("note"):
+            rows.append([title, "", options["note"], "", ""])
+        for item in items:
+            if not isinstance(item, tuple):
+                rows.append([title, group, item, "", ""])
+            elif len(item) == 1:  # a heading: "Unplaced (2)" -> "Unplaced"
+                group = re.sub(r" \([0-9,]+\)$", "", item[0])
+            elif len(item) == 2:
+                rows.append([title, group, item[0], item[1], ""])
+            else:
+                rows.append([title, group, item[0], item[1], "; ".join(item[2])])
+    return rows
+
+
+def urs_line(results):
+    first = results[0]
+    if first.get("urs_error"):
+        return "Could not read the URS file, nothing was compared with it: {} ({})".format(
+            first["urs_error"], first["urs_name"])
+    if first.get("urs_name"):
+        return "Compared with URS file: {}".format(first["urs_name"])
+    return ""
+
+
+def save_text(path, text, bom=False):
+    data = text.encode("utf-8")
+    handle = open(path, "wb")
+    try:
+        if bom:  # so Excel reads accents and symbols correctly
+            handle.write(b"\xef\xbb\xbf")
+        handle.write(data)
+    finally:
+        handle.close()
+
+
+def save_xlsx(path, results):
+    summary = [[title for _, title in COLUMNS] + ["Folder", "Could not check"]]
+    details = [["File", "Section", "Group", "Name", "Value", "Error"]]
+    for r in results:
+        summary.append([r.get(key) for key, _ in COLUMNS]
+                       + [r.get("folder"), r.get("error")])
+        details.extend([r["file"]] + row for row in flat_rows(r))
+    write_xlsx(path, [("Summary", summary), ("Details", details)])
+
+
+def csv_cell(value):
+    text = "" if value is None else "{}".format(value)
+    if any(mark in text for mark in ',"\r\n'):
+        text = '"{}"'.format(text.replace('"', '""'))
+    return text
+
+
+def save_csv(path, results):
+    rows = [["File", "Folder", "Section", "Group", "Name", "Value", "Error"]]
+    for r in results:
+        start = [r["file"], r.get("folder")]
+        rows.extend(start + ["Summary", "", title, r.get(key), ""]
+                    for key, title in COLUMNS if key != "file")
+        if r.get("error"):
+            rows.append(start + ["Could not check", "", "", "", r["error"]])
+        rows.extend(start + row for row in flat_rows(r))
+    save_text(path, "".join(",".join(csv_cell(cell) for cell in row) + "\r\n"
+                            for row in rows), bom=True)
+
+
+class HtmlPage(object):
+    """Collects the report instead of showing it, to save it as a web page."""
+
+    def __init__(self):
+        self.parts = []
+
+    def print_html(self, html):
+        self.parts.append(html)
+
+
+def save_html(path, results):
+    page = HtmlPage()
+    show_report(page, results)
+    save_text(path, "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+                    "<title>Revit File Checker</title></head>"
+                    "<body style='margin:24px'>{}</body></html>".format(
+                        "\n".join(page.parts)))
+
+
+def save_txt(path, results):
+    lines = ["Revit File Checker"]
+    if urs_line(results):
+        lines.append(urs_line(results))
+    for r in results:
+        lines += ["", "=" * 60, r["file"]]
+        if r.get("folder"):
+            lines.append(r["folder"])
+        if r.get("error"):
+            lines.append("Could not check everything: {}".format(r["error"]))
+        lines.append("")
+        lines.extend("{}: {}".format(title, cell_text(r.get(key)))
+                     for key, title in COLUMNS if key != "file")
+        for title, items, options in section_list(r):
+            count = options.get("count")
+            if count is None:
+                count = len([i for i in items
+                             if not (isinstance(i, tuple) and len(i) == 1)])
+            lines += ["", "{} ({}){}".format(
+                title, count,
+                " - {}".format(options["note"]) if options.get("note") else "")]
+            for item in items:
+                if not isinstance(item, tuple):
+                    lines.append("    {}".format(item))
+                elif len(item) == 1:
+                    lines.append("  {}".format(item[0]))
+                else:
+                    text = item[0] + (": {}".format(item[1]) if item[1] else "")
+                    if len(item) == 3:
+                        text += "".join(" - {}".format(e) for e in item[2])
+                    lines.append("    {}".format(text))
+    save_text(path, "\r\n".join(lines) + "\r\n", bom=True)
+
+
+def save_json(path, results):
+    data = []
+    for r in results:
+        data.append({
+            "file": r["file"], "folder": r.get("folder"),
+            "could_not_check": r.get("error") or "",
+            "summary": dict((title, r.get(key)) for key, title in COLUMNS
+                            if key != "file"),
+            "details": [dict(zip(("section", "group", "name", "value", "error"),
+                                 row)) for row in flat_rows(r)]})
+    save_text(path, json.dumps({"urs": urs_line(results), "models": data},
+                               indent=2, sort_keys=True))
+
+
+SAVERS = {"xlsx": save_xlsx, "csv": save_csv, "html": save_html,
+          "txt": save_txt, "json": save_json}
+
+
+def export_results(ext, results):
+    """Ask where to save, then save everything on the results page."""
+    try:
+        path = forms.save_file(file_ext=ext, default_name="Revit file check")
+        if not path:
+            return
+        if not path.lower().endswith("." + ext):
+            path += "." + ext
+        try:
+            SAVERS[ext](path, results)
+        except (IOError, OSError) as ex:
+            forms.alert("Could not save the file (is it open in another "
+                        "program?)\n{}".format(ex))
+            return
+        if forms.alert("Saved to:\n{}\n\nOpen it now?".format(path),
+                       yes=True, no=True):
+            os.startfile(path)
+    except Exception as ex:  # an error here must never reach Revit
+        forms.alert("The export did not finish.\n{}".format(ex))
+
+
+def export_mode(output):
+    """How this pyRevit's results window can pass a click to the script."""
+    try:
+        if output.supports_messages:
+            return "messages"
+    except Exception:
+        pass
+    try:
+        if output.renderer.Document is not None:
+            return "browser"
+    except Exception:
+        pass
+    return "bar"
+
+
+def connect_messages(output, button_id, results):
+    def picked(message):
+        ext = message.get("format")
+        if message.get("id") == button_id and ext in SAVERS:
+            export_results(ext, results)
+    KEEP_ALIVE.append(picked)
+    return output.on_message(picked, channel=EXPORT_CHANNEL)
+
+
+def connect_browser(output, button_id, results):
+    document = output.renderer.Document
+    dispatcher = output.window.Dispatcher
+    for ext, _ in EXPORT_FORMATS:
+        element = document.GetElementById("{}-{}".format(button_id, ext))
+        if element is None:
+            return False
+
+        def clicked(sender, args, ext=ext):
+            # let the page finish its click before a window opens on top
+            action = Action(lambda: export_results(ext, results))
+            dispatcher.BeginInvoke(DispatcherPriority.Background, action)
+
+        element.Click += clicked
+        KEEP_ALIVE.append((element, clicked))
+    return True
+
+
+def add_export_bar(output, results):
+    """Fallback: ordinary buttons in a bar at the bottom of the window."""
+    grid = output.window.Content
+    row = RowDefinition()
+    row.Height = GridLength.Auto
+    grid.RowDefinitions.Add(row)
+    bar = StackPanel()
+    bar.Orientation = Orientation.Horizontal
+    bar.Margin = Thickness(12, 8, 12, 8)
+    label = TextBlock()
+    label.Text = "Export results:"
+    label.VerticalAlignment = VerticalAlignment.Center
+    bar.Children.Add(label)
+    for ext, title in EXPORT_FORMATS:
+        def clicked(sender, args, ext=ext):
+            export_results(ext, results)
+
+        button = Button()
+        button.Content = title
+        button.Margin = Thickness(8, 0, 0, 0)
+        button.Padding = Thickness(8, 3, 8, 3)
+        button.Click += clicked
+        bar.Children.Add(button)
+        KEEP_ALIVE.append(clicked)
+    Grid.SetRow(bar, grid.RowDefinitions.Count - 1)
+    grid.Children.Add(bar)
+
+
+def connect_export(output, mode, button_id, results):
+    connected = False
+    try:
+        if mode == "messages":
+            connected = connect_messages(output, button_id, results)
+        elif mode == "browser":
+            connected = connect_browser(output, button_id, results)
+    except Exception:
+        pass
+    if not connected:
+        try:
+            add_export_bar(output, results)
+        except Exception:
+            pass  # the report itself matters more than the button
+
+
 # ---------------------------------------------------------------- main
 def bring_to_front(output):
     """Raise the output window above Revit (it can open behind it)."""
@@ -1649,8 +1949,11 @@ def main():
     if not results:
         return
     output = script.get_output()
-    show_report(output, results)
+    mode = export_mode(output)
+    button_id = "mcexport{}".format(int(time.time()))
+    show_report(output, results, button_id if mode != "bar" else None)
     bring_to_front(output)
+    connect_export(output, mode, button_id, results)
     if excel_path:
         export_excel(results, excel_path)
 
