@@ -4,26 +4,27 @@ A pyRevit button that checks one or more Revit models and lists what it finds, s
 
 ## What it checks
 
-For every selected `.rvt` file:
+**Always**
 
-- Blank or almost empty model
-- Model elements, sheets, 3D views
-- Purgeable elements, model groups
-- Unused view templates and unused filters
-- Revit links and CAD links, each shown as loaded or unloaded, attachment or overlay (Revit links), and absolute or relative path
+- Blank or almost empty models
+- Model elements, sheets and 3D views
+- Purgeable elements and model groups
+- Unused view templates and filters
+- Revit and CAD links: loaded or unloaded, attachment or overlay, path type
 - Warnings and errors
 
-Optional, chosen with tick boxes before each run:
+**Optional** (tick boxes)
 
 - Project Information
-- Levels with their elevations, and the coordinates of the Project Base Point and Survey Point, in the model's units
-- Rooms that are unplaced or not enclosed
-- Number of model elements in each phase
+- Levels and elevations
+- Project Base Point and Survey Point
+- Unplaced and not enclosed rooms
+- Model elements per phase
 - Design options
 - Generic model families
-- Worksets and the number of elements in each
+- Worksets and element counts
 
-Results open in the pyRevit output window, with a summary table and one box per model. The summary table and the standard checks can also be exported to Excel; the optional checks are shown on the results page only.
+Results show as a summary table and one collapsible box per model. Excel export covers the "Always" checks.
 
 ## How it opens your models
 
