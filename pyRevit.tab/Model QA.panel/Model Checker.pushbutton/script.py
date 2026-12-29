@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Revit File Checker - health check for one .rvt file or a folder of them.
+"""Model Checker - health check for one .rvt file or a folder of them.
 Results show in the output window and can be exported to Excel."""
 from __future__ import unicode_literals
 
@@ -188,12 +188,36 @@ def element_name(element):
         return DB.Element.Name.GetValue(element)
 
 
+def imported_cad_ids(doc):
+    """Ids of CAD types that were imported, not linked.
+
+    CADLinkType covers both, so placed instances are asked first."""
+    linked, imported = set(), set()
+    for instance in DB.FilteredElementCollector(doc).OfClass(DB.ImportInstance):
+        (linked if instance.IsLinked else imported).add(
+            id_value(instance.GetTypeId()))
+    for cad_type in DB.FilteredElementCollector(doc).OfClass(DB.CADLinkType):
+        number = id_value(cad_type.Id)
+        if number in linked or number in imported:
+            continue
+        try:  # not placed anywhere: a link always points to a file or resource
+            if not (cad_type.IsExternalFileReference()
+                    or cad_type.GetExternalResourceReferences().Count):
+                imported.add(number)
+        except Exception:
+            pass  # unsure: keep it in the list
+    return imported - linked
+
+
 def get_links(doc):
     """Returns (revit_links, cad_links) as 'Name (Status ...)' lines."""
     groups = []
+    imported = imported_cad_ids(doc)
     for link_class in (DB.RevitLinkType, DB.CADLinkType):
         entries = []
         for link_type in DB.FilteredElementCollector(doc).OfClass(link_class):
+            if link_class is DB.CADLinkType and id_value(link_type.Id) in imported:
+                continue
             try:
                 name = element_name(link_type)
             except Exception:
@@ -314,6 +338,16 @@ def length_difference(doc, value, text, urs_value):
     return "URS: {}".format(urs_text)
 
 
+def urs_remark(extra, skipped=0):
+    """What the URS comparison could not cover, e.g. "2 not in URS"."""
+    parts = []
+    if extra:
+        parts.append("{} not in URS".format(extra))
+    if skipped:
+        parts.append("{} not compared (segmented or special shape)".format(skipped))
+    return ", ".join(parts)
+
+
 def read_levels(doc):
     """(name, elevation in feet, elevation as shown, element), lowest first."""
     rows = []
@@ -329,7 +363,7 @@ def read_levels(doc):
 
 def get_levels(doc, urs=None):
     levels = read_levels(doc)
-    rows, matches = [], urs is not None
+    rows, matches, extra = [], urs is not None, 0
     for name, value, text, level in levels:
         errors = datum_errors(doc, level)
         if urs and name_key(name) in urs["levels"]:
@@ -338,6 +372,8 @@ def get_levels(doc, urs=None):
             if error:
                 errors.append(error)
                 matches = False
+        elif urs:
+            extra += 1
         rows.append((name, text, errors))
     if urs:
         known = set(name_key(row[0]) for row in levels)
@@ -346,7 +382,8 @@ def get_levels(doc, urs=None):
                 rows.append((name, "", ["In URS ({}), missing in this model".format(
                     format_length(doc, value))]))
                 matches = False
-    return {"rows": rows, "count": len(levels), "matches": matches}
+    return {"rows": rows, "count": len(levels), "matches": matches and not extra,
+            "remark": urs_remark(extra)}
 
 
 def grid_shape(doc, grid):
@@ -408,7 +445,7 @@ def grid_label(name):
 
 def get_grids(doc, urs=None):
     grids = read_grids(doc)
-    rows, matches = [], urs is not None
+    rows, matches, extra, skipped = [], urs is not None, 0, 0
     for name, elements in sorted(grids.values(), key=lambda g: natural_key(g[0])):
         errors = []
         for element in elements:
@@ -418,12 +455,16 @@ def get_grids(doc, urs=None):
         if urs and name_key(name) in urs["grids"]:
             urs_shapes = urs["grids"][name_key(name)][1]
             # a grid split in segments has no single position to compare
-            if len(elements) == 1 and len(urs_shapes) == 1:
-                error = grid_difference(
-                    doc, grid_shape(doc, elements[0]), urs_shapes[0])
+            shape = grid_shape(doc, elements[0]) if len(elements) == 1 else None
+            if shape is None or len(urs_shapes) != 1 or urs_shapes[0] is None:
+                skipped += 1
+            else:
+                error = grid_difference(doc, shape, urs_shapes[0])
                 if error:
                     errors.append(error)
                     matches = False
+        elif urs:
+            extra += 1
         rows.append((grid_label(name), "", errors))
     if urs:
         for key, (name, _) in sorted(urs["grids"].items(),
@@ -432,7 +473,9 @@ def get_grids(doc, urs=None):
                 rows.append((grid_label(name), "",
                              ["In URS, missing in this model"]))
                 matches = False
-    return {"rows": rows, "count": len(grids), "matches": matches}
+    return {"rows": rows, "count": len(grids),
+            "matches": matches and not extra and not skipped,
+            "remark": urs_remark(extra, skipped)}
 
 
 def read_coordinates(doc):
@@ -717,7 +760,7 @@ APP_VERSION = "v1.0"
 DIALOG_XAML = """
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Revit File Checker" Width="640" SizeToContent="Height"
+        Title="Model Checker" Width="640" SizeToContent="Height"
         WindowStartupLocation="CenterScreen" ResizeMode="NoResize"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="14"
@@ -860,7 +903,7 @@ DIALOG_XAML = """
                 Width="24" Height="24" Stretch="Uniform"/>
           <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="12,0,0,0"
                       VerticalAlignment="Center">
-            <TextBlock Text="Revit File Checker" FontSize="18"
+            <TextBlock Text="Model Checker" FontSize="18"
                        FontWeight="SemiBold" Foreground="#111827"/>
             <TextBlock x:Name="txtVersion" FontSize="13" Foreground="#6B7280"
                        Margin="10,3,0,0" VerticalAlignment="Center"/>
@@ -1184,7 +1227,7 @@ class CheckerDialog(forms.WPFWindow):
         self.update_run_button()
 
     def choose_excel_path(self):
-        picked = forms.save_file(file_ext="xlsx", default_name="Revit file check")
+        picked = forms.save_file(file_ext="xlsx", default_name="Model Checker results")
         if picked:
             if not picked.lower().endswith(".xlsx"):
                 picked += ".xlsx"
@@ -1344,7 +1387,7 @@ def li_html(item, bullets=False):
 
 
 def section_html(title, items, count=None, note="", bullets=False,
-                 matches=False):
+                 matches=False, remark=""):
     """A collapsed section: title (count) that opens a list when clicked."""
     if not items:
         extra = (" <span style='font-weight:400; font-size:12px; color:#6b7280'>"
@@ -1364,6 +1407,9 @@ def section_html(title, items, count=None, note="", bullets=False,
     if matches:
         badge += (" <span style='font-weight:400; font-size:12px; "
                   "color:#15803d'>Matches URS</span>")
+    if remark:
+        badge += (" <span style='font-weight:400; font-size:12px; "
+                  "color:#6b7280'>{}</span>".format(esc(remark)))
     list_style = "display:none; margin:6px 0 0 0" + (
         "; padding-left:34px" if bullets
         else "; list-style:none; padding-left:22px" if lined else "")
@@ -1394,7 +1440,8 @@ def section_list(r):
         if picked(key):
             found = r["x_" + key]
             out.append((title, found["rows"], {"count": found["count"],
-                                               "matches": found["matches"]}))
+                                               "matches": found["matches"],
+                                               "remark": found.get("remark", "")}))
     if picked("rooms"):
         out.append(("Rooms", r["x_rooms"], {"bullets": True}))
     if picked("phases"):
@@ -1465,7 +1512,7 @@ def print_blocks(output, results):
 def show_report(output, results, button_id=None):
     output.print_html(
         "<h1 style=\"{}font-size:24px; font-weight:600; color:{}; "
-        "margin:0 0 16px 0\">Revit File Checker</h1>".format(FONT, NAVY))
+        "margin:0 0 16px 0\">Model Checker</h1>".format(FONT, NAVY))
 
     head = "".join(
         "<th style='{}background:{}; color:#fff; font-weight:600; "
@@ -1766,13 +1813,13 @@ def save_html(path, results):
     page = HtmlPage()
     show_report(page, results)
     save_text(path, "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-                    "<title>Revit File Checker</title></head>"
+                    "<title>Model Checker</title></head>"
                     "<body style='margin:24px'>{}</body></html>".format(
                         "\n".join(page.parts)))
 
 
 def save_txt(path, results):
-    lines = ["Revit File Checker"]
+    lines = ["Model Checker"]
     if urs_line(results):
         lines.append(urs_line(results))
     for r in results:
@@ -1826,7 +1873,7 @@ SAVERS = {"xlsx": save_xlsx, "csv": save_csv, "html": save_html,
 def export_results(ext, results):
     """Ask where to save, then save everything on the results page."""
     try:
-        path = forms.save_file(file_ext=ext, default_name="Revit file check")
+        path = forms.save_file(file_ext=ext, default_name="Model Checker results")
         if not path:
             return
         if not path.lower().endswith("." + ext):
