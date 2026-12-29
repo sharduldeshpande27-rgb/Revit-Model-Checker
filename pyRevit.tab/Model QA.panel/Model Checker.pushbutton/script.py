@@ -305,8 +305,7 @@ def datum_errors(doc, element):
     if doc.IsWorkshared:
         workset = doc.GetWorksetTable().GetWorkset(element.WorksetId).Name
         if name_key(workset) != name_key(DATUM_WORKSET):
-            errors.append("Workset is {}, should be {}".format(
-                workset, DATUM_WORKSET))
+            errors.append("Workset should be {}".format(DATUM_WORKSET))
     return errors
 
 
@@ -1612,23 +1611,62 @@ def sheet_xml(rows):
 STYLES_XML = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-    '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>'
-    '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>'
-    '<fills count="4"><fill><patternFill patternType="none"/></fill>'
+    '<fonts count="9"><font><sz val="11"/><name val="Calibri"/></font>'
+    '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>'
+    # 2 title, 3 bold red, 4 small grey, 5 model name, 6 bold navy, 7 red, 8 folder
+    '<font><b/><sz val="16"/><color rgb="FF2D3E50"/><name val="Calibri"/></font>'
+    '<font><b/><sz val="11"/><color rgb="FFC0392B"/><name val="Calibri"/></font>'
+    '<font><sz val="10"/><color rgb="FF6B7280"/><name val="Calibri"/></font>'
+    '<font><b/><sz val="12"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>'
+    '<font><b/><sz val="11"/><color rgb="FF2D3E50"/><name val="Calibri"/></font>'
+    '<font><sz val="11"/><color rgb="FFC0392B"/><name val="Calibri"/></font>'
+    '<font><sz val="10"/><color rgb="FFD1D5DB"/><name val="Calibri"/></font></fonts>'
+    '<fills count="7"><fill><patternFill patternType="none"/></fill>'
     '<fill><patternFill patternType="gray125"/></fill>'
     '<fill><patternFill patternType="solid"><fgColor rgb="FF2D3E50"/></patternFill></fill>'
-    '<fill><patternFill patternType="solid"><fgColor rgb="FFF8CBAD"/></patternFill></fill></fills>'
-    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFF8CBAD"/></patternFill></fill>'
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFF2F2F2"/></patternFill></fill>'
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFE5E7EB"/></patternFill></fill>'
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFFFF2CC"/></patternFill></fill></fills>'
+    '<borders count="3"><border><left/><right/><top/><bottom/><diagonal/></border>'
+    '<border><left style="thin"><color rgb="FFCFCFCF"/></left><right style="thin"><color rgb="FFCFCFCF"/></right>'
+    '<top style="thin"><color rgb="FFCFCFCF"/></top><bottom style="thin"><color rgb="FFCFCFCF"/></bottom><diagonal/></border>'
+    '<border><left/><right/><top/><bottom style="thin"><color rgb="FFCFCFCF"/></bottom><diagonal/></border></borders>'
     '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-    '<cellXfs count="3">'
+    '<cellXfs count="26">'
     '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
     '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
     '<xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1"/>'
+    # styles of the Results sheet, see X_TITLE and below
+    '<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>'
+    '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="center" wrapText="1"/></xf>'
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="left"/></xf>'
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="center"/></xf>'
+    '<xf numFmtId="0" fontId="3" fillId="0" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="center"/></xf>'
+    '<xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="left"/></xf>'
+    '<xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="center"/></xf>'
+    '<xf numFmtId="0" fontId="3" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="center"/></xf>'
+    '<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>'
+    '<xf numFmtId="0" fontId="5" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>'
+    '<xf numFmtId="0" fontId="8" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>'
+    '<xf numFmtId="0" fontId="6" fillId="4" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="left" indent="1"/></xf>'
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="left" indent="3"/></xf>'
+    '<xf numFmtId="0" fontId="6" fillId="0" borderId="0" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="left" indent="3"/></xf>'
+    '<xf numFmtId="0" fontId="7" fillId="0" borderId="0" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="left" indent="1"/></xf>'
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="left" indent="5"/></xf>'
+    '<xf numFmtId="0" fontId="7" fillId="0" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="left"/></xf>'
+    '<xf numFmtId="0" fontId="4" fillId="0" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="left"/></xf>'
+    '<xf numFmtId="0" fontId="0" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="left"/></xf>'
+    '<xf numFmtId="0" fontId="7" fillId="0" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="center" wrapText="1"/></xf>'
+    '<xf numFmtId="0" fontId="4" fillId="0" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="center"/></xf>'
+    '<xf numFmtId="0" fontId="0" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="center" wrapText="1"/></xf>'
+    '<xf numFmtId="0" fontId="6" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" horizontal="left"/></xf>'
     '</cellXfs></styleSheet>')
 
 
 def write_xlsx(path, sheets):
-    """Write a plain .xlsx (no Excel needed). sheets = [(name, rows), ...]"""
+    """Write a plain .xlsx (no Excel needed). sheets = [(name, rows), ...]
+    where rows can also be ready-made worksheet XML."""
     n = len(sheets)
     content_types = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -1671,7 +1709,7 @@ def write_xlsx(path, sheets):
                  ("xl/_rels/workbook.xml.rels", workbook_rels),
                  ("xl/styles.xml", STYLES_XML)]
         for i, (_, rows) in enumerate(sheets):
-            parts.append(("xl/worksheets/sheet{}.xml".format(i + 1), sheet_xml(rows)))
+            parts.append(("xl/worksheets/sheet{}.xml".format(i + 1), rows if not isinstance(rows, list) else sheet_xml(rows)))
         for name, data in parts:
             archive.writestr(name, data.encode("utf-8"))
     finally:
@@ -1783,14 +1821,300 @@ def save_text(path, text, bom=False):
         handle.close()
 
 
-def save_xlsx(path, results):
-    summary = [[title for _, title in COLUMNS] + ["Folder", "Could not check"]]
-    details = [["File", "Section", "Group", "Name", "Value", "Error", "Note"]]
+# Cell styles in STYLES_XML used by the Results sheet
+(X_TITLE, X_HEAD, X_LEFT, X_MID, X_RED, X_LEFT2, X_MID2, X_RED2, X_GREY, X_MODEL,
+ X_FOLDER, X_SECTION, X_ITEM, X_GROUP, X_PROBLEM, X_SUBITEM, X_ERROR, X_NOTE,
+ X_DIFF, X_ERROR_MID, X_NOTE_MID, X_DIFF_MID, X_STRIP) = range(3, 26)
+
+
+def rich_cell(ref, style, runs):
+    """A cell with several text colours. runs = [(text, colour, bold), ...]"""
+    body = "".join(
+        '<r><rPr>{}<sz val="11"/><color rgb="FF{}"/><rFont val="Calibri"/></rPr>'
+        '<t xml:space="preserve">{}</t></r>'.format(
+            "<b/>" if bold else "", colour, xml_text(text))
+        for text, colour, bold in runs if text)
+    return '<c r="{}" s="{}" t="inlineStr"><is>{}</is></c>'.format(ref, style, body)
+
+
+def plain_cell(ref, style, value):
+    if value is None or value == "":
+        return '<c r="{}" s="{}"/>'.format(ref, style)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return '<c r="{}" s="{}"><v>{}</v></c>'.format(ref, style, value)
+    return ('<c r="{}" s="{}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>'
+            .format(ref, style, xml_text(value)))
+
+
+def item_runs(item):
+    """One line of a section, coloured as on the results page."""
+    black, navy, red, grey = "1F2937", "2D3E50", "C0392B", "6B7280"
+    if not isinstance(item, tuple):
+        return [(item, black, False)]
+    runs = [(item[0] + (": " if item[1] else ""), navy, True), (item[1], black, False)]
+    remarks = [(e, red, False) for e in item[2]] if len(item) >= 3 else []
+    if item_note(item):
+        remarks.append((item_note(item), grey, False))
+    for index, remark in enumerate(remarks):
+        runs += [(" | " if index else " - ", black, False), remark]
+    return runs
+
+
+class SheetRows(object):
+    """Builds worksheet XML row by row."""
+
+    def __init__(self):
+        self.rows = []
+
+    def add(self, cells=(), level=0, hidden=False, height=None, collapsed=False):
+        """cells = [(column, style, value or list of coloured runs), ...]"""
+        number = len(self.rows) + 1
+        parts = []
+        for column, style, value in cells:
+            ref = "{}{}".format(column_letter(column), number)
+            build = rich_cell if isinstance(value, list) else plain_cell
+            parts.append(build(ref, style, value))
+        self.rows.append('<row r="{}"{}{}{}{}>{}</row>'.format(
+            number,
+            ' outlineLevel="{}"'.format(level) if level else "",
+            ' hidden="1"' if hidden else "",
+            ' collapsed="1"' if collapsed else "",
+            ' ht="{}" customHeight="1"'.format(height) if height else "",
+            "".join(parts)))
+        return number
+
+    def xml(self, widths, freeze=None, filter_ref=None, fold=False):
+        """freeze = (columns, rows) that stay in view while scrolling."""
+        cols = "".join('<col min="{0}" max="{0}" width="{1}" customWidth="1"/>'
+                       .format(i + 1, w) for i, w in enumerate(widths))
+        pane = ""
+        if freeze:
+            pane = ('<pane {}ySplit="{}" topLeftCell="{}{}" activePane="{}" '
+                    'state="frozen"/>'.format(
+                        'xSplit="{}" '.format(freeze[0]) if freeze[0] else "",
+                        freeze[1], column_letter(freeze[0]), freeze[1] + 1,
+                        "bottomRight" if freeze[0] else "bottomLeft"))
+        return (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<sheetPr><outlinePr summaryBelow="0"/><pageSetUpPr fitToPage="1"/></sheetPr>'
+            '<sheetViews><sheetView showGridLines="0" workbookViewId="0">{}</sheetView>'
+            '</sheetViews><sheetFormatPr defaultRowHeight="15"{}/>'
+            '<cols>{}</cols><sheetData>{}</sheetData>{}'
+            '<pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/>'
+            '</worksheet>'.format(
+                pane, ' outlineLevelRow="2"' if fold else "", cols,
+                "".join(self.rows),
+                '<autoFilter ref="{}"/>'.format(filter_ref) if filter_ref else ""))
+
+
+def text_width(values, low, high):
+    return min(max([len("{}".format(v or "")) for v in values] + [low]) + 2, high)
+
+
+def model_issues(r):
+    """What needs attention in one model: [type, section, item, value, problem].
+
+    Error = breaks a rule; Check = someone should look at it."""
+    errors, checks = [], []
+    if r.get("error"):
+        errors.append(["Error", "Model", r["file"], "", "Could not check: {}".format(
+            r["error"])])
+    if r.get("blank") == "YES":
+        checks.append(["Check", "Model", r["file"], "", "Blank or almost empty"])
+    for section, group, name, value, problem, note in flat_rows(r):
+        item = "{} {}".format(group, name) if section == "Coordinates" else name
+        for text in problem.split(" | ") if problem else []:
+            errors.append(["Error", section, item, value, text])
+        if note:
+            checks.append(["Check", section, item, value, note])
+    if r.get("chosen", {}).get("rooms"):
+        for heading in r.get("x_rooms") or []:
+            if isinstance(heading, tuple):
+                checks.append(["Check", "Rooms", heading[0], "",
+                               "Rooms to place, enclose or delete"])
+    for key, title in COLUMNS:
+        value = r.get(key)
+        if (key in RED_KEYS + ("model_errors",) and isinstance(value, int)
+                and not isinstance(value, bool) and value > 0):
+            checks.append(["Check", "Summary", title, value, "Review in Revit"])
+    return errors + checks
+
+
+def summary_sheet(results):
+    """The table from the results page, with the number of errors in front."""
+    sheet = SheetRows()
+    titles = [title for _, title in COLUMNS]
+    heads = [titles[0], "To fix"] + titles[1:] + ["Folder"]
+    sheet.add([(0, X_TITLE, "Model Checker")], height=26)
+    sheet.add([(0, X_GREY, urs_line(results) or "Not compared with a URS file")])
+    sheet.add()
+    sheet.add([(c, X_HEAD, title) for c, title in enumerate(heads)], height=34)
+    for index, r in enumerate(results):
+        left, mid, red = ((X_LEFT2, X_MID2, X_RED2) if index % 2
+                          else (X_LEFT, X_MID, X_RED))
+        fix = len([i for i in model_issues(r) if i[0] == "Error"])
+        cells = [(0, left, r["file"]), (1, red if fix else mid, fix)]
+        for c, (key, _) in enumerate(COLUMNS[1:]):
+            value = r.get(key)
+            flagged = (key in RED_KEYS and isinstance(value, int)
+                       and not isinstance(value, bool) and value > 0)
+            cells.append((c + 2, red if flagged else mid,
+                          "-" if value is None or value == "" else value))
+        cells.append((len(heads) - 1, left, r.get("folder")))
+        sheet.add(cells)
+    return sheet.xml([text_width([r["file"] for r in results], 28, 60), 9]
+                     + [12] * (len(COLUMNS) - 1)
+                     + [text_width([r.get("folder") for r in results], 20, 90)],
+                     freeze=(1, 4))
+
+
+def issues_sheet(results):
+    """One row per problem, all models together, ready to filter."""
+    sheet = SheetRows()
+    heads = ["File", "Type", "Section", "Item", "Value", "Problem"]
+    sheet.add([(c, X_HEAD, title) for c, title in enumerate(heads)], height=22)
+    rows = [[r["file"]] + issue for r in results for issue in model_issues(r)]
+    for row in rows:
+        red = row[1] == "Error"
+        sheet.add([(0, X_LEFT, row[0]), (1, X_ERROR if red else X_NOTE, row[1]),
+                   (2, X_LEFT, row[2]), (3, X_LEFT, row[3]), (4, X_LEFT, row[4]),
+                   (5, X_ERROR if red else X_LEFT, row[5])])
+    if not rows:
+        sheet.add([(0, X_LEFT, "Nothing to fix")])
+    return sheet.xml([text_width([row[0] for row in rows], 28, 60), 9,
+                      text_width([row[2] for row in rows], 14, 30),
+                      text_width([row[3] for row in rows], 20, 60),
+                      text_width([row[4] for row in rows], 10, 30),
+                      text_width([row[5] for row in rows], 30, 100)],
+                     freeze=(0, 1), filter_ref="A1:F{}".format(len(sheet.rows)))
+
+
+# Sections that make sense side by side; True: a different value is highlighted
+COMPARED = {"Project Information": True, "Levels": True, "Grids": False,
+            "Coordinates": True, "Revit links": False, "CAD links": False,
+            "Model Elements in phase": False, "Design options": False,
+            "Generic model families": False, "Worksets & count of elements": False}
+
+
+def compare_rows(results):
+    """[(section, [(name, [cell or None per model]), ...]), ...]
+    where a cell is (value, problem, note)."""
+    order, table = [], {}
+    for index, r in enumerate(results):
+        seen = {}
+        for section, group, name, value, problem, note in flat_rows(r):
+            if section not in COMPARED or note.startswith("Model is not"):
+                continue
+            label = "{} {}".format(group, name) if group else name
+            if not value and not problem:  # "Bench (12)" -> Bench, 12
+                match = re.match(r"^(.*) \(([^()]*)\)$", name)
+                if match and section != "Project Information":
+                    label, value = match.group(1), match.group(2)
+            missing = "missing in this model" in problem
+            if section in ("Levels", "Grids", "Design options") and not value:
+                value = "Missing" if missing else "Yes"
+            seen[(section, label)] = seen.get((section, label), 0) + 1
+            key = (section, label.lower(), seen[(section, label)])
+            if key not in table:
+                table[key] = (label, [None] * len(results))
+                order.append(key)
+            table[key][1][index] = (value, problem, note)
+    sections = []
+    for section in ("Project Information", "Levels", "Grids", "Coordinates",
+                    "Revit links", "CAD links", "Model Elements in phase",
+                    "Design options", "Generic model families",
+                    "Worksets & count of elements"):
+        rows = [table[key] for key in order if key[0] == section]
+        # a parameter that is empty in every model only adds clutter
+        rows = [row for row in rows if any(cell and (cell[0] or cell[1])
+                                           for cell in row[1])]
+        if rows:
+            sections.append((section, rows))
+    return sections
+
+
+def compare_sheet(results):
+    """Models side by side: one column per model."""
+    sheet = SheetRows()
+    last = len(results)
+    sheet.add([(0, X_GREY, [("Red", "C0392B", True), (" = error    ", "6B7280", False),
+                            ("Yellow", "9A7B00", True),
+                            (" = models have different values    - = not in that model",
+                             "6B7280", False)])])
+    sheet.add([(0, X_HEAD, "Item")] + [(c + 1, X_HEAD, r["file"])
+                                       for c, r in enumerate(results)], height=34)
+    for section, rows in compare_rows(results):
+        sheet.add([(0, X_STRIP, section)]
+                  + [(c, X_STRIP, "") for c in range(1, last + 1)])
+        for label, cells in rows:
+            values = set(cell[0] for cell in cells if cell)
+            differs = COMPARED[section] and len(values) > 1
+            line = [(0, X_LEFT, label)]
+            for c, cell in enumerate(cells):
+                if cell is None:
+                    line.append((c + 1, X_NOTE_MID, "-"))
+                elif cell[1]:
+                    line.append((c + 1, X_ERROR_MID, "{} ({})".format(
+                        cell[0], cell[1]) if cell[0] != "Missing" else "Missing"))
+                else:
+                    line.append((c + 1, X_DIFF_MID if differs else X_MID,
+                                 cell[0] or "(empty)"))
+            sheet.add(line)
+    return sheet.xml([42] + [34] * last, freeze=(1, 2))
+
+
+def full_sheet(results):
+    """Everything per model, with sections that fold with + and - at the left."""
+    sheet = SheetRows()
+    last = 11
+    sheet.add([(0, X_GREY, "Click + in the left margin to open a section, or 1 2 3 "
+                           "at the top left to open or close them all.")])
     for r in results:
-        summary.append([r.get(key) for key, _ in COLUMNS]
-                       + [r.get("folder"), r.get("error")])
-        details.extend([r["file"]] + row for row in flat_rows(r))
-    write_xlsx(path, [("Summary", summary), ("Details", details)])
+        sheet.add()
+        sheet.add([(0, X_MODEL, r["file"]), (1, X_FOLDER, r.get("folder"))]
+                  + [(c, X_MODEL, "") for c in range(2, last + 1)], height=22)
+        if r.get("error"):
+            sheet.add([(0, X_PROBLEM, "Could not check everything: {}".format(
+                r["error"]))], level=1)
+        for title, items, options in section_list(r):
+            count = options.get("count")
+            if count is None:
+                count = len([i for i in items
+                             if not (isinstance(i, tuple) and len(i) == 1)])
+            runs = [("{} ({})".format(title, count), "2D3E50", True)]
+            bad = len([i for i in items
+                       if isinstance(i, tuple) and len(i) >= 3 and i[2]])
+            if bad:
+                runs.append(("   {} {}".format(bad, "error" if bad == 1 else "errors"),
+                             "C0392B", True))
+            if options.get("matches"):
+                runs.append(("   Matches URS", "15803D", False))
+            for extra in (options.get("remark"), None if items else options.get("note")):
+                if extra:
+                    runs.append(("   " + extra, "6B7280", False))
+            sheet.add([(0, X_SECTION, runs)]
+                      + [(c, X_SECTION, "") for c in range(1, last + 1)],
+                      level=1, collapsed=bool(items))
+            grouped = False
+            for item in items:
+                if isinstance(item, tuple) and len(item) == 1:
+                    grouped = True
+                    sheet.add([(0, X_GROUP, item[0])], level=2, hidden=True)
+                else:
+                    sheet.add([(0, X_SUBITEM if grouped else X_ITEM, item_runs(item))],
+                              level=2, hidden=True)
+    return sheet.xml([text_width([r["file"] for r in results], 34, 60)] + [13] * last,
+                     freeze=(0, 1), fold=True)
+
+
+def save_xlsx(path, results):
+    """Summary, what to fix, models side by side, then everything."""
+    sheets = [("Summary", summary_sheet(results)), ("To fix", issues_sheet(results))]
+    if len(results) > 1:
+        sheets.append(("Compare models", compare_sheet(results)))
+    sheets.append(("Full results", full_sheet(results)))
+    write_xlsx(path, sheets)
 
 
 def csv_cell(value):

@@ -25,7 +25,7 @@ A pyRevit button that checks one or more Revit models and lists what it finds, s
 - Worksets and element counts
 - Comparison with a URS file: levels, grids and coordinates that differ or are missing
 
-Results show as a summary table and one collapsible box per model. **Export results** below the table saves everything on the page as Excel, CSV, HTML, text or JSON. The Excel export in the startup dialog covers the "Always" checks only.
+Results show as a summary table and one collapsible box per model. **Export results** below the table saves everything on the page as Excel, CSV, HTML, text or JSON. The Excel file has four sheets: Summary, To fix, Compare models (with two or more models) and Full results. The Excel export in the startup dialog covers the "Always" checks only.
 
 ## How it opens your models
 
