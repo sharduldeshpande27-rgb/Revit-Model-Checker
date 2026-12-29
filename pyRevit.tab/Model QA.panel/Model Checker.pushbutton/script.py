@@ -197,6 +197,191 @@ def get_links(doc):
     return groups[0], groups[1]
 
 
+# ---------------------------------------------------------------- optional checks
+def length_suffix(doc):
+    """Unit text for lengths in this model, or "" when Revit writes it itself."""
+    try:
+        unit = doc.GetUnits().GetFormatOptions(DB.SpecTypeId.Length).GetUnitTypeId()
+    except Exception:
+        return ""
+    for attr, text in (("Millimeters", "mm"), ("Centimeters", "cm"),
+                       ("Meters", "m"), ("Feet", "ft"), ("Inches", "in")):
+        try:
+            if unit == getattr(DB.UnitTypeId, attr):
+                return text
+        except Exception:
+            pass
+    return ""
+
+
+def value_text(doc, param):
+    """A parameter value as Revit shows it."""
+    text = param.AsValueString()
+    if text is None:
+        kind = param.StorageType
+        if kind == DB.StorageType.String:
+            text = param.AsString()
+        elif kind == DB.StorageType.Integer:
+            text = "{}".format(param.AsInteger())
+        elif kind == DB.StorageType.Double:
+            text = "{}".format(param.AsDouble())
+        elif kind == DB.StorageType.ElementId:
+            target = doc.GetElement(param.AsElementId())
+            text = element_name(target) if target is not None else ""
+    return text or ""
+
+
+def length_text(doc, param):
+    """A length as Revit shows it, with its unit (mm, m, ft ...) added if missing."""
+    text = value_text(doc, param)
+    suffix = length_suffix(doc)
+    if text and suffix and text[-1].isdigit():
+        text = "{} {}".format(text, suffix)
+    return text
+
+
+def get_project_info(doc):
+    pairs = []
+    for param in doc.ProjectInformation.Parameters:
+        try:
+            pairs.append((param.Definition.Name, value_text(doc, param)))
+        except Exception:
+            pass
+    return sorted(pairs, key=lambda pair: pair[0].lower())
+
+
+def get_levels(doc):
+    rows = []
+    for level in DB.FilteredElementCollector(doc).OfClass(DB.Level):
+        param = level.get_Parameter(DB.BuiltInParameter.LEVEL_ELEV)
+        if param is None:
+            continue
+        rows.append((param.AsDouble(), element_name(level), length_text(doc, param)))
+    rows.sort(key=lambda row: row[0])
+    return [(name, text) for _, name, text in rows]
+
+
+def get_coordinates(doc):
+    """Project Base Point and Survey Point: a heading, then N/S, E/W, ..."""
+    points = list(DB.FilteredElementCollector(doc).OfClass(DB.BasePoint))
+    rows = []
+    for shared, title in ((False, "Project Base Point"), (True, "Survey Point")):
+        for point in points:
+            if bool(point.IsShared) != shared:
+                continue
+            rows.append((title,))
+            for label, name, angle in (
+                    ("N/S", "BASEPOINT_NORTHSOUTH_PARAM", False),
+                    ("E/W", "BASEPOINT_EASTWEST_PARAM", False),
+                    ("Elevation", "BASEPOINT_ELEVATION_PARAM", False),
+                    ("Angle to True North", "BASEPOINT_ANGLETON_PARAM", True)):
+                if angle and shared:
+                    continue  # only the project base point has an angle
+                param = point.get_Parameter(getattr(DB.BuiltInParameter, name))
+                if param is None:
+                    continue
+                rows.append((label, value_text(doc, param) if angle
+                             else length_text(doc, param)))
+            break
+    return rows
+
+
+def room_label(room):
+    name = room.get_Parameter(DB.BuiltInParameter.ROOM_NAME)
+    return "{} {}".format(room.Number, name.AsString() if name else "").strip()
+
+
+def get_rooms(doc):
+    """Unplaced rooms and placed rooms with no area (not enclosed), each as a group."""
+    unplaced, not_enclosed = [], []
+    rooms = (DB.FilteredElementCollector(doc)
+             .OfCategory(DB.BuiltInCategory.OST_Rooms).WhereElementIsNotElementType())
+    for room in rooms:
+        try:
+            if room.Area > 0:
+                continue
+            (unplaced if room.Location is None else not_enclosed).append(room_label(room))
+        except Exception:
+            pass
+    rows = []
+    for title, names in (("Unplaced", unplaced), ("Not enclosed", not_enclosed)):
+        if names:
+            rows.append(("{} ({})".format(title, len(names)),))
+            rows.extend(sorted(names))
+    return rows
+
+
+def get_phase_counts(doc):
+    """Model elements per phase (the phase they were created in), counts only."""
+    counts = {}
+    for el in DB.FilteredElementCollector(doc).WhereElementIsNotElementType():
+        try:
+            cat = el.Category
+            if (cat is None or cat.CategoryType != DB.CategoryType.Model
+                    or id_value(cat.Id) in EXCLUDED_CATS):
+                continue
+            param = el.get_Parameter(DB.BuiltInParameter.PHASE_CREATED)
+            if param is None:
+                continue
+            key = id_value(param.AsElementId())
+            counts[key] = counts.get(key, 0) + 1
+        except Exception:
+            pass
+    rows = []
+    for phase in doc.Phases:
+        number = counts.get(id_value(phase.Id))
+        if number:
+            rows.append("{} ({:,})".format(phase.Name, number))
+    return rows
+
+
+def get_design_options(doc):
+    sets = {}
+    for option in DB.FilteredElementCollector(doc).OfClass(DB.DesignOption):
+        set_name = "Option set"
+        try:
+            owner = doc.GetElement(
+                option.get_Parameter(DB.BuiltInParameter.OPTION_SET_ID).AsElementId())
+            if owner is not None:
+                set_name = element_name(owner)
+        except Exception:
+            pass
+        label = element_name(option) + (" (primary)" if option.IsPrimary else "")
+        sets.setdefault(set_name, []).append(label)
+    return ["{}: {}".format(name, ", ".join(sorted(options)))
+            for name, options in sorted(sets.items())]
+
+
+def get_generic_families(doc):
+    counts = {}
+    instances = (DB.FilteredElementCollector(doc)
+                 .OfCategory(DB.BuiltInCategory.OST_GenericModel)
+                 .WhereElementIsNotElementType())
+    for el in instances:
+        try:
+            name = el.Symbol.FamilyName
+        except Exception:
+            name = element_name(el)
+        counts[name] = counts.get(name, 0) + 1
+    return ["{} ({:,})".format(name, number)
+            for name, number in sorted(counts.items(), key=lambda t: t[0].lower())]
+
+
+def get_worksets(doc):
+    """User worksets with their element count, e.g. AR-Walls (23)."""
+    rows = []
+    worksets = DB.FilteredWorksetCollector(doc).OfKind(DB.WorksetKind.UserWorkset)
+    for workset in worksets:
+        if not workset.IsOpen:
+            rows.append("{} (closed)".format(workset.Name))
+            continue
+        number = (DB.FilteredElementCollector(doc)
+                  .WherePasses(DB.ElementWorksetFilter(workset.Id))
+                  .WhereElementIsNotElementType().GetElementCount())
+        rows.append("{} ({:,})".format(workset.Name, number))
+    return sorted(rows, key=lambda text: text.lower())
+
+
 def run_checks(doc, result):
     """Fill in result. One failed check does not stop the others."""
     errors = []
@@ -241,6 +426,24 @@ def run_checks(doc, result):
     if counts is not None:
         result["warnings"], result["model_errors"] = counts
 
+    # The extra checks ticked in the dialog (results are stored as x_<name>)
+    chosen = result.get("chosen", {})
+    for key, label, func in (("info", "Project Information", get_project_info),
+                             ("levels", "Levels", get_levels),
+                             ("coords", "Coordinates", get_coordinates),
+                             ("rooms", "Rooms", get_rooms),
+                             ("phases", "Phases", get_phase_counts),
+                             ("options", "Design options", get_design_options),
+                             ("generic", "Generic model families", get_generic_families)):
+        if chosen.get(key):
+            result["x_" + key] = attempt(label, lambda f=func: f(doc))
+    if chosen.get("worksets"):
+        if doc.IsWorkshared:
+            result["x_worksets"] = attempt("Worksets", lambda: get_worksets(doc))
+        else:
+            result["x_worksets"] = []
+            result["not_workshared"] = True
+
     result["error"] = "; ".join(errors)
 
 
@@ -256,8 +459,9 @@ def find_open_document(path):
     return None
 
 
-def check_file(path):
+def check_file(path, chosen=None):
     result = {"file": os.path.basename(path),
+              "chosen": chosen or {},
               "folder": os.path.dirname(path),
               "sheet_names": [], "view_names": [], "link_names": [], "cad_link_names": []}
     doc = None
@@ -451,6 +655,7 @@ DIALOG_XAML = """
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <TextBlock Grid.Row="0" Text="Select Models to Check" FontSize="16"
@@ -491,12 +696,39 @@ DIALOG_XAML = """
           </ScrollViewer>
         </Border>
 
-        <CheckBox x:Name="chkExcel" Grid.Row="3" Content="Export results to Excel"
+        <Border x:Name="pnlChecks" Grid.Row="3" Margin="0,18,0,0" CornerRadius="8"
+                BorderBrush="#D1D5DB" BorderThickness="1" Padding="14,10,14,2">
+          <StackPanel>
+            <Grid Margin="0,0,0,8">
+              <TextBlock Text="Check" FontSize="13" FontWeight="SemiBold"
+                         Foreground="#111827"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <TextBlock Text="Select all" FontSize="11" Foreground="#2563EB"
+                           Cursor="Hand" MouseLeftButtonUp="select_all"/>
+                <TextBlock Text="Clear" FontSize="11" Foreground="#2563EB"
+                           Cursor="Hand" Margin="12,0,0,0"
+                           MouseLeftButtonUp="select_none"/>
+              </StackPanel>
+            </Grid>
+            <UniformGrid Columns="2">
+              <CheckBox x:Name="chkInfo" Content="Project Information" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
+              <CheckBox x:Name="chkLevels" Content="Levels" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
+              <CheckBox x:Name="chkCoords" Content="Coordinates" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
+              <CheckBox x:Name="chkRooms" Content="Rooms" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
+              <CheckBox x:Name="chkPhases" Content="Phases" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
+              <CheckBox x:Name="chkOptions" Content="Design options" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
+              <CheckBox x:Name="chkGeneric" Content="Generic model families" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
+              <CheckBox x:Name="chkWorksets" Content="Worksets" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
+            </UniformGrid>
+          </StackPanel>
+        </Border>
+
+        <CheckBox x:Name="chkExcel" Grid.Row="4" Content="Export results to Excel"
                   IsChecked="True" Margin="0,22,0,0"
                   Style="{StaticResource ToggleSwitch}"
                   Checked="excel_toggled" Unchecked="excel_toggled"/>
 
-        <Grid x:Name="gridExcel" Grid.Row="4" Margin="0,12,0,0">
+        <Grid x:Name="gridExcel" Grid.Row="5" Margin="0,12,0,0">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
@@ -526,7 +758,7 @@ DIALOG_XAML = """
                   Click="excel_click"/>
         </Grid>
 
-        <StackPanel x:Name="pnlProgress" Grid.Row="5" Margin="0,22,0,0"
+        <StackPanel x:Name="pnlProgress" Grid.Row="6" Margin="0,22,0,0"
                     Visibility="Hidden">
           <Grid Margin="0,0,0,8">
             <Grid.ColumnDefinitions>
@@ -542,7 +774,7 @@ DIALOG_XAML = """
                        Value="0" Style="{StaticResource RoundProgress}"/>
         </StackPanel>
 
-        <StackPanel Grid.Row="6" Orientation="Horizontal"
+        <StackPanel Grid.Row="7" Orientation="Horizontal"
                     HorizontalAlignment="Right" Margin="0,22,0,0">
           <Button x:Name="btnCancel" Content="Cancel" IsCancel="True"
                   Margin="0,0,10,0" Style="{StaticResource SecondaryButton}"
@@ -561,6 +793,12 @@ DIALOG_XAML = """
 def refresh_ui(window):
     """Let the window repaint while Revit is busy between files."""
     window.Dispatcher.Invoke(Action(lambda: None), DispatcherPriority.Background)
+
+
+CHECK_BOXES = (("info", "chkInfo"), ("levels", "chkLevels"),
+               ("coords", "chkCoords"), ("rooms", "chkRooms"),
+               ("phases", "chkPhases"), ("options", "chkOptions"),
+               ("generic", "chkGeneric"), ("worksets", "chkWorksets"))
 
 
 class CheckerDialog(forms.WPFWindow):
@@ -594,6 +832,20 @@ class CheckerDialog(forms.WPFWindow):
 
     def close_click(self, sender, args):
         self.Close()
+
+    def set_all_checks(self, on):
+        for _, name in CHECK_BOXES:
+            getattr(self, name).IsChecked = on
+
+    def select_all(self, sender, args):
+        self.set_all_checks(True)
+
+    def select_none(self, sender, args):
+        self.set_all_checks(False)
+
+    def chosen_checks(self):
+        return dict((key, bool(getattr(self, name).IsChecked))
+                    for key, name in CHECK_BOXES)
 
     def excel_toggled(self, sender, args):
         if self.IsLoaded:
@@ -704,8 +956,9 @@ class CheckerDialog(forms.WPFWindow):
                 return
 
         self.excel_wanted = bool(self.chkExcel.IsChecked)
-        for control in (self.gridSource, self.pnlSelected, self.chkExcel,
-                        self.gridExcel, self.btnRun):
+        chosen = self.chosen_checks()
+        for control in (self.gridSource, self.pnlSelected, self.pnlChecks,
+                        self.chkExcel, self.gridExcel, self.btnRun):
             control.IsEnabled = False
         self.pnlProgress.Visibility = Visibility.Visible
         self.pbar.Maximum = len(files)
@@ -716,7 +969,7 @@ class CheckerDialog(forms.WPFWindow):
                 break
             self.set_progress(index, len(files), "Checking {} of {}: {}".format(
                 index + 1, len(files), os.path.basename(path)))
-            self.results.append(check_file(path))
+            self.results.append(check_file(path, chosen))
             self.set_progress(index + 1, len(files), "Checking {} of {}: {}".format(
                 index + 1, len(files), os.path.basename(path)))
 
@@ -749,6 +1002,145 @@ NAVY = "#2d3e50"
 RED_KEYS = ("purgeable", "templates", "filters", "warnings")
 
 
+def esc(value):
+    """HTML-escaped text; empty stays empty."""
+    text = "" if value is None else "{}".format(value)
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+GROUP = ("border:1px solid #cfcfcf; border-radius:8px; "
+         "padding:9px 14px; margin-top:12px; ")
+SECTION_TOGGLE = ("var l=this.nextElementSibling;"
+                  "var open=l.style.display=='none';"
+                  "l.style.display=open?'block':'none';"
+                  "this.getElementsByTagName('span')[0].innerHTML="
+                  "open?'&#9660;':'&#9654;';")
+MODEL_TOGGLE = ("var b=this.nextElementSibling;"
+                "var open=b.style.display=='none';"
+                "b.style.display=open?'block':'none';"
+                "this.getElementsByTagName('span')[0].innerHTML="
+                "open?'&#9660;':'&#9654;';")
+ALL_JS = ("var b=document.getElementsByClassName('mcbody');"
+          "var a=document.getElementsByClassName('mcarrow');"
+          "for(var i=0;i<b.length;i++){{b[i].style.display='{}';"
+          "a[i].innerHTML='{}';}}")
+# Collapse all also closes every dropdown inside the models
+CLOSE_SECTIONS_JS = ("var s=document.getElementsByClassName('mcsec');"
+                     "var t=document.getElementsByClassName('mcsecarrow');"
+                     "for(var j=0;j<s.length;j++){s[j].style.display='none';"
+                     "t[j].innerHTML='&#9654;';}")
+
+
+def li_html(item, bullets=False):
+    """A plain line, a heading (one-item tuple) or a name: value line (two items).
+
+    bullets: headings get a bullet and the lines under them are indented."""
+    if bullets:
+        if isinstance(item, tuple):
+            return ("<li style='margin-top:8px; font-weight:600; color:{}; "
+                    "list-style:disc'>{}</li>".format(NAVY, esc(item[0])))
+        return ("<li style='font-weight:400; list-style:none; margin-left:14px'>"
+                "{}</li>".format(esc(item)))
+    if isinstance(item, tuple):
+        if len(item) == 1:
+            return ("<li style='margin-top:8px; font-weight:600; color:{}'>{}</li>"
+                    .format(NAVY, esc(item[0])))
+        return ("<li style='font-weight:400'><b style='color:{}'>{}: </b>{}</li>"
+                .format(NAVY, esc(item[0]), esc(item[1])))
+    return "<li style='font-weight:400'>{}</li>".format(esc(item))
+
+
+def section_html(title, items, count=None, note="", bullets=False):
+    """A collapsed section: title (count) that opens a list when clicked."""
+    if not items:
+        extra = (" <span style='font-weight:400; font-size:12px; color:#6b7280'>"
+                 "{}</span>".format(esc(note)) if note else "")
+        return ("<div style='{}{}font-weight:600'>{} (0){}</div>"
+                .format(GROUP, FONT, title, extra))
+    if count is None:
+        count = len([i for i in items
+                     if not (isinstance(i, tuple) and len(i) == 1)])
+    lined = any(isinstance(i, tuple) for i in items)
+    list_style = "display:none; margin:6px 0 0 0" + (
+        "; padding-left:34px" if bullets
+        else "; list-style:none; padding-left:22px" if lined else "")
+    return ("<div style='{}{}'>"
+            "<div onclick=\"{}\" style='cursor:pointer; font-weight:600'>"
+            "<span class='mcsecarrow'>&#9654;</span> {} ({})</div>"
+            "<ul class='mcsec' style='{}'>{}</ul></div>".format(
+                GROUP, FONT, SECTION_TOGGLE, title, count, list_style,
+                "".join(li_html(i, bullets) for i in items)))
+
+
+def model_sections(r):
+    """All the sections of one model, in the order shown."""
+    chosen = r.get("chosen", {})
+
+    def picked(key):
+        return chosen.get(key) and r.get("x_" + key) is not None
+
+    out = ""
+    if picked("info"):
+        out += section_html("Project Information", r["x_info"])
+    out += section_html("Sheets", r["sheet_names"])
+    out += section_html("3D views", r["view_names"])
+    out += section_html("Revit links", r["link_names"])
+    out += section_html("CAD links", r["cad_link_names"])
+    if picked("levels"):
+        out += section_html("Levels", r["x_levels"])
+    if picked("coords"):
+        headings = len([i for i in r["x_coords"] if len(i) == 1])
+        out += section_html("Coordinates", r["x_coords"], count=headings)
+    if picked("rooms"):
+        out += section_html("Rooms", r["x_rooms"], bullets=True)
+    if picked("phases"):
+        out += section_html("Model Elements in phase", r["x_phases"])
+    if picked("options"):
+        out += section_html("Design options", r["x_options"])
+    if picked("generic"):
+        out += section_html("Generic model families", r["x_generic"])
+    if picked("worksets"):
+        out += section_html(
+            "Worksets &amp; count of elements", r["x_worksets"],
+            note="Model is not workshared" if r.get("not_workshared") else "")
+    return out
+
+
+def print_blocks(output, results):
+    """One folded box per model; click the name to open it."""
+    output.print_html(
+        "<div style='{}margin:14px 0 0 0; font-size:12px; color:#2563eb'>"
+        "<span onclick=\"{}\" style='cursor:pointer; margin-right:14px'>"
+        "Expand all</span><span onclick=\"{}\" style='cursor:pointer'>"
+        "Collapse all</span></div>".format(
+            FONT, ALL_JS.format("block", "&#9660;"),
+            ALL_JS.format("none", "&#9654;") + CLOSE_SECTIONS_JS))
+    for r in results:
+        note = ""
+        if r.get("error"):
+            note = ("<p style='color:#c0392b'><b>Could not check "
+                    "everything:</b> {}</p>".format(esc(r["error"])))
+        output.print_html(
+            "<div style='{}border:2px solid {}; padding:14px 20px 18px; "
+            "margin:18px 0 0 0'>"
+            "<div onclick=\"{}\" style='display:table; width:100%; "
+            "cursor:pointer'>"
+            "<div style='display:table-cell; width:1%; white-space:nowrap; "
+            "vertical-align:top'><div style='display:inline-block; "
+            "padding:4px 10px; background:#e5e7eb; font-size:13px; "
+            "font-weight:600; color:{}'><span class='mcarrow' "
+            "style='display:inline-block; width:14px; font-size:11px'>&#9654;"
+            "</span>{}</div></div>"
+            "<div style='display:table-cell; vertical-align:top; "
+            "padding:6px 0 0 12px; font-size:12px; color:#6b7280'>{}</div>"
+            "</div>{}<div class='mcbody' style='display:none'>{}</div></div>"
+            .format(FONT, NAVY, MODEL_TOGGLE, NAVY, esc(r["file"]),
+                    # long paths wrap after a backslash, lined up under the path
+                    esc(r.get("folder")).replace("\\", "\\<wbr>")
+                    if r.get("folder") else "",
+                    note, model_sections(r)))
+
+
 def show_report(output, results):
     output.print_html(
         "<h1 style=\"{}font-size:24px; font-weight:600; color:{}; "
@@ -777,51 +1169,7 @@ def show_report(output, results):
         "<table style='border-collapse:collapse; border:1px solid #cfcfcf'>"
         "<tr>{}</tr>{}</table>".format(head, rows))
 
-    toggle = ("var l=this.nextElementSibling;"
-              "var open=l.style.display=='none';"
-              "l.style.display=open?'block':'none';"
-              "this.getElementsByTagName('span')[0].innerHTML="
-              "open?'&#9660;':'&#9654;';")
-    group = ("border:1px solid #cfcfcf; border-radius:8px; "
-             "padding:9px 14px; margin-top:12px; ")
-    for r in results:
-        sections = ""
-        for title, key in (("Sheets", "sheet_names"),
-                           ("3D views", "view_names"),
-                           ("Revit links", "link_names"),
-                           ("CAD links", "cad_link_names")):
-            items = r[key]
-            if not items:
-                sections += ("<div style='{}{}font-weight:600'>{} (0)</div>"
-                             .format(group, FONT, title))
-                continue
-            sections += (
-                "<div style='{}{}'>"
-                "<div onclick=\"{}\" style='cursor:pointer; font-weight:600'>"
-                "<span>&#9654;</span> {} ({})</div>"
-                "<ul style='display:none; margin:6px 0 0 0'>{}</ul></div>".format(
-                    group, FONT, toggle, title, len(items),
-                    "".join("<li style='font-weight:400'>{}</li>".format(escape(n))
-                            for n in items)))
-        if r.get("error"):
-            sections = ("<p style='color:#c0392b'><b>Could not check "
-                        "everything:</b> {}</p>".format(escape(r["error"]))
-                        + sections)
-        output.print_html(
-            "<div style='{}border:2px solid {}; padding:14px 20px 18px; "
-            "margin:18px 0 0 0'>"
-            "<div style='display:table; width:100%'>"
-            "<div style='display:table-cell; width:1%; white-space:nowrap; "
-            "vertical-align:top'><span style='display:inline-block; "
-            "padding:4px 10px; background:#e5e7eb; font-size:13px; "
-            "font-weight:600; color:{}'>{}</span></div>"
-            "<div style='display:table-cell; vertical-align:top; "
-            "padding:6px 0 0 12px; font-size:12px; color:#6b7280'>{}</div>"
-            "</div>{}</div>".format(
-                FONT, NAVY, NAVY, escape(r["file"]),
-                # long paths wrap after a backslash, lined up under the path
-                escape(r.get("folder")).replace("\\", "\\<wbr>")
-                if r.get("folder") else "", sections))
+    print_blocks(output, results)
 
 
 XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")
