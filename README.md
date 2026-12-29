@@ -16,13 +16,14 @@ A pyRevit button that checks one or more Revit models and lists what it finds, s
 **Optional** (tick boxes)
 
 - Project Information
-- Levels and elevations
+- Levels and grids: not pinned, or not on the `Shared Levels and Grids` workset
 - Project Base Point and Survey Point
 - Unplaced and not enclosed rooms
 - Model elements per phase
 - Design options
 - Generic model families
 - Worksets and element counts
+- Comparison with a URS file: levels, grids and coordinates that differ or are missing
 
 Results show as a summary table and one collapsible box per model. Excel export covers the "Always" checks.
 
@@ -53,8 +54,9 @@ pyrevit extend ui "ModelChecker" https://github.com/sharduldeshpande27-rgb/Revit
 1. In the pyRevit tab, click **Model Checker**.
 2. Click **Browse** and pick one or more models. You can browse several times, from different folders, and the selection adds up. Use the small x to remove a model.
 3. Under **Check**, untick anything you don't need.
-4. Optionally switch on **Export results to Excel**.
-5. Click **Run check**.
+4. Optionally switch on **Compare levels, grids and coordinates with URS file** and pick the URS model.
+5. Optionally switch on **Export results to Excel**.
+6. Click **Run check**.
 
 ## License
 

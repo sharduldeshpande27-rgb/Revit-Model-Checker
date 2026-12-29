@@ -3,6 +3,7 @@
 Results show in the output window and can be exported to Excel."""
 from __future__ import unicode_literals
 
+import math
 import os
 import re
 import zipfile
@@ -18,6 +19,11 @@ from System.Windows.Threading import DispatcherPriority
 
 # A model with this many modelled elements or fewer is flagged as blank
 BLANK_THRESHOLD = 20
+# Levels and grids must be on this workset (workshared models only)
+DATUM_WORKSET = "Shared Levels and Grids"
+# Differences from the URS file up to these sizes are ignored
+LENGTH_TOLERANCE = 1.0 / 304.8  # 1 mm, in Revit's internal feet
+ANGLE_TOLERANCE = 0.0000175     # about 0.001 degrees, in radians
 
 EXCLUDED_NAMES = [
     "OST_ProjectInformation", "OST_Levels", "OST_Grids", "OST_Cameras",
@@ -250,26 +256,187 @@ def get_project_info(doc):
     return sorted(pairs, key=lambda pair: pair[0].lower())
 
 
-def get_levels(doc):
+def name_key(name):
+    return (name or "").strip().lower()
+
+
+def natural_key(text):
+    """Sorts 2 before 10, and numbers before letters."""
+    return [(0, int(part), "") if part[0] in "0123456789" else (1, 0, part.lower())
+            for part in re.split("([0-9]+)", text) if part]
+
+
+def datum_errors(doc, element):
+    """Pinned and workset errors of one level or grid."""
+    errors = []
+    if not element.Pinned:
+        errors.append("Not pinned")
+    if doc.IsWorkshared:
+        workset = doc.GetWorksetTable().GetWorkset(element.WorksetId).Name
+        if name_key(workset) != name_key(DATUM_WORKSET):
+            errors.append("Workset is {}, should be {}".format(
+                workset, DATUM_WORKSET))
+    return errors
+
+
+def format_length(doc, feet):
+    """An internal length written in this model's units."""
+    text = DB.UnitFormatUtils.Format(
+        doc.GetUnits(), DB.SpecTypeId.Length, feet, False)
+    suffix = length_suffix(doc)
+    if text and suffix and text[-1].isdigit():
+        text = "{} {}".format(text, suffix)
+    return text
+
+
+def distance_text(doc, feet):
+    """A small distance: mm in metric models, inches in imperial ones."""
+    if length_suffix(doc) in ("mm", "cm", "m"):
+        return "{:,} mm".format(int(round(feet * 304.8)))
+    return "{:.2f} in".format(feet * 12)
+
+
+def length_difference(doc, value, text, urs_value):
+    """Error text when a length differs from the URS file, else None."""
+    if abs(value - urs_value) <= LENGTH_TOLERANCE:
+        return None
+    urs_text = format_length(doc, urs_value)
+    if urs_text == text:  # too small to see in this model's rounding
+        return "Differs from URS by {}".format(
+            distance_text(doc, abs(value - urs_value)))
+    return "URS: {}".format(urs_text)
+
+
+def read_levels(doc):
+    """(name, elevation in feet, elevation as shown, element), lowest first."""
     rows = []
     for level in DB.FilteredElementCollector(doc).OfClass(DB.Level):
         param = level.get_Parameter(DB.BuiltInParameter.LEVEL_ELEV)
         if param is None:
             continue
-        rows.append((param.AsDouble(), element_name(level), length_text(doc, param)))
-    rows.sort(key=lambda row: row[0])
-    return [(name, text) for _, name, text in rows]
+        rows.append((element_name(level), param.AsDouble(),
+                     length_text(doc, param), level))
+    rows.sort(key=lambda row: row[1])
+    return rows
 
 
-def get_coordinates(doc):
-    """Project Base Point and Survey Point: a heading, then N/S, E/W, ..."""
+def get_levels(doc, urs=None):
+    levels = read_levels(doc)
+    rows, matches = [], urs is not None
+    for name, value, text, level in levels:
+        errors = datum_errors(doc, level)
+        if urs and name_key(name) in urs["levels"]:
+            error = length_difference(
+                doc, value, text, urs["levels"][name_key(name)][1])
+            if error:
+                errors.append(error)
+                matches = False
+        rows.append((name, text, errors))
+    if urs:
+        known = set(name_key(row[0]) for row in levels)
+        for name, value in sorted(urs["levels"].values(), key=lambda v: v[1]):
+            if name_key(name) not in known:
+                rows.append((name, "", ["In URS ({}), missing in this model".format(
+                    format_length(doc, value))]))
+                matches = False
+    return {"rows": rows, "count": len(levels), "matches": matches}
+
+
+def grid_shape(doc, grid):
+    """Grid position in shared coordinates, as plain numbers."""
+    location = doc.ActiveProjectLocation
+
+    def shared(point):
+        position = location.GetProjectPosition(point)
+        return position.EastWest, position.NorthSouth
+
+    curve = grid.Curve
+    if isinstance(curve, DB.Line):
+        return ("line", shared(curve.GetEndPoint(0)), shared(curve.GetEndPoint(1)))
+    if isinstance(curve, DB.Arc):
+        return ("arc", shared(curve.Center), curve.Radius)
+    return None
+
+
+def grid_difference(doc, shape, urs_shape):
+    """Error text when a grid is not where the URS file has it, else None.
+
+    Lengths are ignored: a longer or shorter grid on the same line matches."""
+    if shape is None or urs_shape is None:
+        return None
+    if shape[0] != urs_shape[0]:
+        return "Shape differs from URS"
+    if shape[0] == "arc":
+        if abs(shape[2] - urs_shape[2]) > LENGTH_TOLERANCE:
+            return "Radius differs from URS"
+        moved = math.hypot(shape[1][0] - urs_shape[1][0],
+                           shape[1][1] - urs_shape[1][1])
+    else:
+        (x1, y1), (x2, y2) = urs_shape[1], urs_shape[2]
+        length = math.hypot(x2 - x1, y2 - y1)
+        dx, dy = (x2 - x1) / length, (y2 - y1) / length
+        offsets = [(x - x1) * dy - (y - y1) * dx for x, y in shape[1:]]
+        moved = max(abs(offset) for offset in offsets)
+        if (moved > LENGTH_TOLERANCE
+                and abs(offsets[0] - offsets[1]) > LENGTH_TOLERANCE):
+            return "Angle differs from URS (up to {} off)".format(
+                distance_text(doc, moved))
+    if moved > LENGTH_TOLERANCE:
+        return "Moved {} from URS".format(distance_text(doc, moved))
+    return None
+
+
+def read_grids(doc):
+    """{name key: (name, [grid elements])}; a split grid can repeat its name."""
+    grids = {}
+    for grid in DB.FilteredElementCollector(doc).OfClass(DB.Grid):
+        name = element_name(grid)
+        grids.setdefault(name_key(name), (name, []))[1].append(grid)
+    return grids
+
+
+def grid_label(name):
+    return name if name_key(name).startswith("grid") else "Grid {}".format(name)
+
+
+def get_grids(doc, urs=None):
+    grids = read_grids(doc)
+    rows, matches = [], urs is not None
+    for name, elements in sorted(grids.values(), key=lambda g: natural_key(g[0])):
+        errors = []
+        for element in elements:
+            for error in datum_errors(doc, element):
+                if error not in errors:
+                    errors.append(error)
+        if urs and name_key(name) in urs["grids"]:
+            urs_shapes = urs["grids"][name_key(name)][1]
+            # a grid split in segments has no single position to compare
+            if len(elements) == 1 and len(urs_shapes) == 1:
+                error = grid_difference(
+                    doc, grid_shape(doc, elements[0]), urs_shapes[0])
+                if error:
+                    errors.append(error)
+                    matches = False
+        rows.append((grid_label(name), "", errors))
+    if urs:
+        for key, (name, _) in sorted(urs["grids"].items(),
+                                     key=lambda g: natural_key(g[1][0])):
+            if key not in grids:
+                rows.append((grid_label(name), "",
+                             ["In URS, missing in this model"]))
+                matches = False
+    return {"rows": rows, "count": len(grids), "matches": matches}
+
+
+def read_coordinates(doc):
+    """(heading, [(label, number, text as shown, is angle)]) for both points."""
     points = list(DB.FilteredElementCollector(doc).OfClass(DB.BasePoint))
-    rows = []
+    groups = []
     for shared, title in ((False, "Project Base Point"), (True, "Survey Point")):
         for point in points:
             if bool(point.IsShared) != shared:
                 continue
-            rows.append((title,))
+            values = []
             for label, name, angle in (
                     ("N/S", "BASEPOINT_NORTHSOUTH_PARAM", False),
                     ("E/W", "BASEPOINT_EASTWEST_PARAM", False),
@@ -280,10 +447,55 @@ def get_coordinates(doc):
                 param = point.get_Parameter(getattr(DB.BuiltInParameter, name))
                 if param is None:
                     continue
-                rows.append((label, value_text(doc, param) if angle
-                             else length_text(doc, param)))
+                values.append((label, param.AsDouble(),
+                               value_text(doc, param) if angle
+                               else length_text(doc, param), angle))
+            groups.append((title, values))
             break
-    return rows
+    return groups
+
+
+def get_coordinates(doc, urs=None):
+    """Project Base Point and Survey Point: a heading, then N/S, E/W, ..."""
+    groups = read_coordinates(doc)
+    rows, matches = [], urs is not None
+    for title, values in groups:
+        rows.append((title,))
+        for label, value, text, angle in values:
+            errors = []
+            if urs and (title, label) in urs["coords"]:
+                urs_value, urs_text = urs["coords"][(title, label)]
+                error = None
+                if angle:
+                    turn = abs(value - urs_value) % (2 * math.pi)
+                    if (min(turn, 2 * math.pi - turn) > ANGLE_TOLERANCE
+                            and urs_text != text):
+                        error = "URS: {}".format(urs_text)
+                else:
+                    error = length_difference(doc, value, text, urs_value)
+                if error:
+                    errors.append(error)
+                    matches = False
+            rows.append((label, text, errors))
+    return {"rows": rows, "count": len(groups), "matches": matches}
+
+
+def read_urs(path):
+    """Levels, grids and coordinates of the URS file, as plain values."""
+    doc, opened_here = open_model(path)
+    try:
+        return {
+            "levels": dict((name_key(name), (name, value))
+                           for name, value, _, _ in read_levels(doc)),
+            "grids": dict((key, (name, [grid_shape(doc, g) for g in elements]))
+                          for key, (name, elements) in read_grids(doc).items()),
+            "coords": dict(((title, label), (value, text))
+                           for title, values in read_coordinates(doc)
+                           for label, value, text, _ in values),
+        }
+    finally:
+        if opened_here and doc.IsValidObject:
+            doc.Close(False)  # never save
 
 
 def room_label(room):
@@ -382,7 +594,7 @@ def get_worksets(doc):
     return sorted(rows, key=lambda text: text.lower())
 
 
-def run_checks(doc, result):
+def run_checks(doc, result, urs=None):
     """Fill in result. One failed check does not stop the others."""
     errors = []
 
@@ -428,9 +640,12 @@ def run_checks(doc, result):
 
     # The extra checks ticked in the dialog (results are stored as x_<name>)
     chosen = result.get("chosen", {})
+    for key, label, func in (("levels", "Levels", get_levels),
+                             ("grids", "Grids", get_grids),
+                             ("coords", "Coordinates", get_coordinates)):
+        if chosen.get(key):
+            result["x_" + key] = attempt(label, lambda f=func: f(doc, urs))
     for key, label, func in (("info", "Project Information", get_project_info),
-                             ("levels", "Levels", get_levels),
-                             ("coords", "Coordinates", get_coordinates),
                              ("rooms", "Rooms", get_rooms),
                              ("phases", "Phases", get_phase_counts),
                              ("options", "Design options", get_design_options),
@@ -459,7 +674,20 @@ def find_open_document(path):
     return None
 
 
-def check_file(path, chosen=None):
+def open_model(path):
+    """(document, opened here). A file that is already open is left open."""
+    doc = find_open_document(path)
+    if doc is not None:
+        return doc, False
+    options = DB.OpenOptions()
+    options.DetachFromCentralOption = \
+        DB.DetachFromCentralOption.DetachAndPreserveWorksets
+    options.Audit = False
+    model_path = DB.ModelPathUtils.ConvertUserVisiblePathToModelPath(path)
+    return HOST_APP.app.OpenDocumentFile(model_path, options), True
+
+
+def check_file(path, chosen=None, urs=None):
     result = {"file": os.path.basename(path),
               "chosen": chosen or {},
               "folder": os.path.dirname(path),
@@ -467,17 +695,8 @@ def check_file(path, chosen=None):
     doc = None
     opened_here = False
     try:
-        # A file that is already open is read as it is and left open
-        doc = find_open_document(path)
-        if doc is None:
-            options = DB.OpenOptions()
-            options.DetachFromCentralOption = \
-                DB.DetachFromCentralOption.DetachAndPreserveWorksets
-            options.Audit = False
-            model_path = DB.ModelPathUtils.ConvertUserVisiblePathToModelPath(path)
-            doc = HOST_APP.app.OpenDocumentFile(model_path, options)
-            opened_here = True
-        run_checks(doc, result)
+        doc, opened_here = open_model(path)
+        run_checks(doc, result, urs)
     except Exception as ex:
         result["error"] = "Open error: {}".format(ex)
     finally:
@@ -713,6 +932,7 @@ DIALOG_XAML = """
             <UniformGrid Columns="2">
               <CheckBox x:Name="chkInfo" Content="Project Information" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
               <CheckBox x:Name="chkLevels" Content="Levels" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
+              <CheckBox x:Name="chkGrids" Content="Grids" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
               <CheckBox x:Name="chkCoords" Content="Coordinates" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
               <CheckBox x:Name="chkRooms" Content="Rooms" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
               <CheckBox x:Name="chkPhases" Content="Phases" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
@@ -720,6 +940,30 @@ DIALOG_XAML = """
               <CheckBox x:Name="chkGeneric" Content="Generic model families" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
               <CheckBox x:Name="chkWorksets" Content="Worksets" IsChecked="True" FontSize="12" Margin="0,0,0,8"/>
             </UniformGrid>
+            <CheckBox x:Name="chkUrs" FontSize="12" Margin="0,6,0,10"
+                      Content="Compare levels, grids and coordinates with URS file"
+                      IsChecked="False" Style="{StaticResource ToggleSwitch}"
+                      Checked="urs_toggled" Unchecked="urs_toggled"/>
+            <Grid x:Name="gridUrs" Margin="0,0,0,10" Visibility="Collapsed">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <Border CornerRadius="8" BorderBrush="#D1D5DB" BorderThickness="1"
+                      Background="White">
+                <Grid>
+                  <TextBox x:Name="txtUrs" IsReadOnly="True" BorderThickness="0"
+                           Background="Transparent" Padding="8,7" FontSize="12"
+                           VerticalContentAlignment="Center" Foreground="#111827"/>
+                  <TextBlock x:Name="hintUrs" Text="Select URS file..."
+                             Foreground="#9CA3AF" FontSize="12" Margin="13,0,0,0"
+                             VerticalAlignment="Center" IsHitTestVisible="False"/>
+                </Grid>
+              </Border>
+              <Button Grid.Column="1" Content="Browse..." FontSize="12"
+                      Margin="10,0,0,0" Style="{StaticResource SecondaryButton}"
+                      Click="urs_click"/>
+            </Grid>
           </StackPanel>
         </Border>
 
@@ -796,6 +1040,7 @@ def refresh_ui(window):
 
 
 CHECK_BOXES = (("info", "chkInfo"), ("levels", "chkLevels"),
+               ("grids", "chkGrids"),
                ("coords", "chkCoords"), ("rooms", "chkRooms"),
                ("phases", "chkPhases"), ("options", "chkOptions"),
                ("generic", "chkGeneric"), ("worksets", "chkWorksets"))
@@ -808,6 +1053,7 @@ class CheckerDialog(forms.WPFWindow):
         forms.WPFWindow.__init__(self, DIALOG_XAML, literal_string=True)
         self.files = []
         self.excel_path = None
+        self.urs_path = None
         self.running = False
         self.cancelled = False
         self.results = []
@@ -817,7 +1063,8 @@ class CheckerDialog(forms.WPFWindow):
     def update_hints(self):
         """Grey placeholder text while a box is empty."""
         for box, hint in ((self.txtPath, self.hintPath),
-                          (self.txtExcel, self.hintExcel)):
+                          (self.txtExcel, self.hintExcel),
+                          (self.txtUrs, self.hintUrs)):
             hint.Visibility = (Visibility.Collapsed if box.Text
                                else Visibility.Visible)
 
@@ -846,6 +1093,21 @@ class CheckerDialog(forms.WPFWindow):
     def chosen_checks(self):
         return dict((key, bool(getattr(self, name).IsChecked))
                     for key, name in CHECK_BOXES)
+
+    def urs_toggled(self, sender, args):
+        self.gridUrs.Visibility = (Visibility.Visible if self.chkUrs.IsChecked
+                                   else Visibility.Collapsed)
+
+    def choose_urs_path(self):
+        picked = forms.pick_file(file_ext="rvt")
+        if picked:
+            self.urs_path = picked
+            self.txtUrs.Text = picked
+            self.update_hints()
+        return bool(picked)
+
+    def urs_click(self, sender, args):
+        self.choose_urs_path()
 
     def excel_toggled(self, sender, args):
         if self.IsLoaded:
@@ -950,6 +1212,10 @@ class CheckerDialog(forms.WPFWindow):
 
     def run_click(self, sender, args):
         files = self.files
+        # Comparing with a URS file but none chosen yet: ask now
+        if self.chkUrs.IsChecked and not self.urs_path:
+            if not self.choose_urs_path():
+                return
         # Exporting but no file chosen yet: ask now, before the check starts
         if self.chkExcel.IsChecked and not self.excel_path:
             if not self.choose_excel_path():
@@ -964,12 +1230,26 @@ class CheckerDialog(forms.WPFWindow):
         self.pbar.Maximum = len(files)
         self.running = True
 
+        # The URS file is read once, then every model is compared with it
+        urs, urs_info = None, {}
+        if self.chkUrs.IsChecked and (chosen["levels"] or chosen["grids"]
+                                      or chosen["coords"]):
+            urs_info["urs_name"] = os.path.basename(self.urs_path)
+            self.set_progress(0, len(files), "Reading URS file: {}".format(
+                urs_info["urs_name"]))
+            try:
+                urs = read_urs(self.urs_path)
+            except Exception as ex:
+                urs_info["urs_error"] = "{}".format(ex)
+
         for index, path in enumerate(files):
             if self.cancelled:
                 break
             self.set_progress(index, len(files), "Checking {} of {}: {}".format(
                 index + 1, len(files), os.path.basename(path)))
-            self.results.append(check_file(path, chosen))
+            result = check_file(path, chosen, urs)
+            result.update(urs_info)
+            self.results.append(result)
             self.set_progress(index + 1, len(files), "Checking {} of {}: {}".format(
                 index + 1, len(files), os.path.basename(path)))
 
@@ -1042,6 +1322,12 @@ def li_html(item, bullets=False):
         return ("<li style='font-weight:400; list-style:none; margin-left:14px'>"
                 "{}</li>".format(esc(item)))
     if isinstance(item, tuple):
+        if len(item) == 3:  # name, value, errors: only the errors are red
+            return ("<li style='font-weight:400'><b style='color:{}'>{}{}</b>{}{}</li>"
+                    .format(NAVY, esc(item[0]), ": " if item[1] else "",
+                            esc(item[1]),
+                            "".join(" - <span style='color:#c0392b'>{}</span>"
+                                    .format(esc(e)) for e in item[2])))
         if len(item) == 1:
             return ("<li style='margin-top:8px; font-weight:600; color:{}'>{}</li>"
                     .format(NAVY, esc(item[0])))
@@ -1050,7 +1336,8 @@ def li_html(item, bullets=False):
     return "<li style='font-weight:400'>{}</li>".format(esc(item))
 
 
-def section_html(title, items, count=None, note="", bullets=False):
+def section_html(title, items, count=None, note="", bullets=False,
+                 matches=False):
     """A collapsed section: title (count) that opens a list when clicked."""
     if not items:
         extra = (" <span style='font-weight:400; font-size:12px; color:#6b7280'>"
@@ -1061,14 +1348,23 @@ def section_html(title, items, count=None, note="", bullets=False):
         count = len([i for i in items
                      if not (isinstance(i, tuple) and len(i) == 1)])
     lined = any(isinstance(i, tuple) for i in items)
+    bad = len([i for i in items
+               if isinstance(i, tuple) and len(i) == 3 and i[2]])
+    badge = ""
+    if bad:
+        badge = (" <span style='font-size:12px; color:#c0392b'>{} {}</span>"
+                 .format(bad, "error" if bad == 1 else "errors"))
+    if matches:
+        badge += (" <span style='font-weight:400; font-size:12px; "
+                  "color:#15803d'>Matches URS</span>")
     list_style = "display:none; margin:6px 0 0 0" + (
         "; padding-left:34px" if bullets
         else "; list-style:none; padding-left:22px" if lined else "")
     return ("<div style='{}{}'>"
             "<div onclick=\"{}\" style='cursor:pointer; font-weight:600'>"
-            "<span class='mcsecarrow'>&#9654;</span> {} ({})</div>"
+            "<span class='mcsecarrow'>&#9654;</span> {} ({}){}</div>"
             "<ul class='mcsec' style='{}'>{}</ul></div>".format(
-                GROUP, FONT, SECTION_TOGGLE, title, count, list_style,
+                GROUP, FONT, SECTION_TOGGLE, title, count, badge, list_style,
                 "".join(li_html(i, bullets) for i in items)))
 
 
@@ -1086,11 +1382,12 @@ def model_sections(r):
     out += section_html("3D views", r["view_names"])
     out += section_html("Revit links", r["link_names"])
     out += section_html("CAD links", r["cad_link_names"])
-    if picked("levels"):
-        out += section_html("Levels", r["x_levels"])
-    if picked("coords"):
-        headings = len([i for i in r["x_coords"] if len(i) == 1])
-        out += section_html("Coordinates", r["x_coords"], count=headings)
+    for key, title in (("levels", "Levels"), ("grids", "Grids"),
+                       ("coords", "Coordinates")):
+        if picked(key):
+            found = r["x_" + key]
+            out += section_html(title, found["rows"], count=found["count"],
+                                matches=found["matches"])
     if picked("rooms"):
         out += section_html("Rooms", r["x_rooms"], bullets=True)
     if picked("phases"):
@@ -1108,6 +1405,18 @@ def model_sections(r):
 
 def print_blocks(output, results):
     """One folded box per model; click the name to open it."""
+    first = results[0]
+    if first.get("urs_error"):
+        output.print_html(
+            "<div style='{}margin:14px 0 0 0; font-size:12px; color:#c0392b'>"
+            "<b>Could not read the URS file, nothing was compared with it:</b> "
+            "{} ({})</div>".format(FONT, esc(first["urs_error"]),
+                                   esc(first["urs_name"])))
+    elif first.get("urs_name"):
+        output.print_html(
+            "<div style='{}margin:14px 0 0 0; font-size:12px; color:#6b7280'>"
+            "Compared with URS file: {}</div>".format(
+                FONT, esc(first["urs_name"])))
     output.print_html(
         "<div style='{}margin:14px 0 0 0; font-size:12px; color:#2563eb'>"
         "<span onclick=\"{}\" style='cursor:pointer; margin-right:14px'>"
