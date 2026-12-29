@@ -344,7 +344,7 @@ def urs_remark(extra, skipped=0):
     if extra:
         parts.append("{} not in URS".format(extra))
     if skipped:
-        parts.append("{} not compared (segmented or special shape)".format(skipped))
+        parts.append("{} not compared".format(skipped))
     return ", ".join(parts)
 
 
@@ -365,6 +365,7 @@ def get_levels(doc, urs=None):
     levels = read_levels(doc)
     rows, matches, extra = [], urs is not None, 0
     for name, value, text, level in levels:
+        note = ""
         errors = datum_errors(doc, level)
         if urs and name_key(name) in urs["levels"]:
             error = length_difference(
@@ -374,7 +375,8 @@ def get_levels(doc, urs=None):
                 matches = False
         elif urs:
             extra += 1
-        rows.append((name, text, errors))
+            note = "Not in URS"
+        rows.append((name, text, errors, note))
     if urs:
         known = set(name_key(row[0]) for row in levels)
         for name, value in sorted(urs["levels"].values(), key=lambda v: v[1]):
@@ -447,7 +449,7 @@ def get_grids(doc, urs=None):
     grids = read_grids(doc)
     rows, matches, extra, skipped = [], urs is not None, 0, 0
     for name, elements in sorted(grids.values(), key=lambda g: natural_key(g[0])):
-        errors = []
+        errors, note = [], ""
         for element in elements:
             for error in datum_errors(doc, element):
                 if error not in errors:
@@ -458,6 +460,7 @@ def get_grids(doc, urs=None):
             shape = grid_shape(doc, elements[0]) if len(elements) == 1 else None
             if shape is None or len(urs_shapes) != 1 or urs_shapes[0] is None:
                 skipped += 1
+                note = "Position not compared with URS (segmented or special shape)"
             else:
                 error = grid_difference(doc, shape, urs_shapes[0])
                 if error:
@@ -465,7 +468,8 @@ def get_grids(doc, urs=None):
                     matches = False
         elif urs:
             extra += 1
-        rows.append((grid_label(name), "", errors))
+            note = "Not in URS"
+        rows.append((grid_label(name), "", errors, note))
     if urs:
         for key, (name, _) in sorted(urs["grids"].items(),
                                      key=lambda g: natural_key(g[1][0])):
@@ -1361,6 +1365,11 @@ CLOSE_SECTIONS_JS = ("var s=document.getElementsByClassName('mcsec');"
                      "t[j].innerHTML='&#9654;';}")
 
 
+def item_note(item):
+    """The grey note of a level or grid row, e.g. Not in URS."""
+    return item[3] if len(item) > 3 else ""
+
+
 def li_html(item, bullets=False):
     """A plain line, a heading (one-item tuple) or a name: value line (two items).
 
@@ -1372,12 +1381,16 @@ def li_html(item, bullets=False):
         return ("<li style='font-weight:400; list-style:none; margin-left:14px'>"
                 "{}</li>".format(esc(item)))
     if isinstance(item, tuple):
-        if len(item) == 3:  # name, value, errors: only the errors are red
+        if len(item) >= 3:  # name, value, errors (red), note (grey, optional)
+            remarks = ["<span style='color:#c0392b'>{}</span>".format(esc(e))
+                       for e in item[2]]
+            if item_note(item):
+                remarks.append("<span style='color:#6b7280'>{}</span>".format(
+                    esc(item_note(item))))
             return ("<li style='font-weight:400'><b style='color:{}'>{}{}</b>{}{}</li>"
                     .format(NAVY, esc(item[0]), ": " if item[1] else "",
                             esc(item[1]),
-                            "".join(" - <span style='color:#c0392b'>{}</span>"
-                                    .format(esc(e)) for e in item[2])))
+                            " - " + " | ".join(remarks) if remarks else ""))
         if len(item) == 1:
             return ("<li style='margin-top:8px; font-weight:600; color:{}'>{}</li>"
                     .format(NAVY, esc(item[0])))
@@ -1399,7 +1412,7 @@ def section_html(title, items, count=None, note="", bullets=False,
                      if not (isinstance(i, tuple) and len(i) == 1)])
     lined = any(isinstance(i, tuple) for i in items)
     bad = len([i for i in items
-               if isinstance(i, tuple) and len(i) == 3 and i[2]])
+               if isinstance(i, tuple) and len(i) >= 3 and i[2]])
     badge = ""
     if bad:
         badge = (" <span style='font-size:12px; color:#c0392b'>{} {}</span>"
@@ -1730,21 +1743,22 @@ def export_button_html(button_id):
 
 
 def flat_rows(r):
-    """Everything in one model's box: [section, group, name, value, error]."""
+    """Everything in one model's box: [section, group, name, value, error, note]."""
     rows = []
     for title, items, options in section_list(r):
         group = ""
         if not items and options.get("note"):
-            rows.append([title, "", options["note"], "", ""])
+            rows.append([title, "", options["note"], "", "", ""])
         for item in items:
             if not isinstance(item, tuple):
-                rows.append([title, group, item, "", ""])
+                rows.append([title, group, item, "", "", ""])
             elif len(item) == 1:  # a heading: "Unplaced (2)" -> "Unplaced"
                 group = re.sub(r" \([0-9,]+\)$", "", item[0])
             elif len(item) == 2:
-                rows.append([title, group, item[0], item[1], ""])
+                rows.append([title, group, item[0], item[1], "", ""])
             else:
-                rows.append([title, group, item[0], item[1], "; ".join(item[2])])
+                rows.append([title, group, item[0], item[1],
+                             " | ".join(item[2]), item_note(item)])
     return rows
 
 
@@ -1771,7 +1785,7 @@ def save_text(path, text, bom=False):
 
 def save_xlsx(path, results):
     summary = [[title for _, title in COLUMNS] + ["Folder", "Could not check"]]
-    details = [["File", "Section", "Group", "Name", "Value", "Error"]]
+    details = [["File", "Section", "Group", "Name", "Value", "Error", "Note"]]
     for r in results:
         summary.append([r.get(key) for key, _ in COLUMNS]
                        + [r.get("folder"), r.get("error")])
@@ -1787,13 +1801,13 @@ def csv_cell(value):
 
 
 def save_csv(path, results):
-    rows = [["File", "Folder", "Section", "Group", "Name", "Value", "Error"]]
+    rows = [["File", "Folder", "Section", "Group", "Name", "Value", "Error", "Note"]]
     for r in results:
         start = [r["file"], r.get("folder")]
-        rows.extend(start + ["Summary", "", title, r.get(key), ""]
+        rows.extend(start + ["Summary", "", title, r.get(key), "", ""]
                     for key, title in COLUMNS if key != "file")
         if r.get("error"):
-            rows.append(start + ["Could not check", "", "", "", r["error"]])
+            rows.append(start + ["Could not check", "", "", "", r["error"], ""])
         rows.extend(start + row for row in flat_rows(r))
     save_text(path, "".join(",".join(csv_cell(cell) for cell in row) + "\r\n"
                             for row in rows), bom=True)
@@ -1846,8 +1860,12 @@ def save_txt(path, results):
                     lines.append("  {}".format(item[0]))
                 else:
                     text = item[0] + (": {}".format(item[1]) if item[1] else "")
-                    if len(item) == 3:
-                        text += "".join(" - {}".format(e) for e in item[2])
+                    if len(item) >= 3:
+                        remarks = list(item[2])
+                        if item_note(item):
+                            remarks.append(item_note(item))
+                        if remarks:
+                            text += " - " + " | ".join(remarks)
                     lines.append("    {}".format(text))
     save_text(path, "\r\n".join(lines) + "\r\n", bom=True)
 
@@ -1860,7 +1878,8 @@ def save_json(path, results):
             "could_not_check": r.get("error") or "",
             "summary": dict((title, r.get(key)) for key, title in COLUMNS
                             if key != "file"),
-            "details": [dict(zip(("section", "group", "name", "value", "error"),
+            "details": [dict(zip(("section", "group", "name", "value", "error",
+                                  "note"),
                                  row)) for row in flat_rows(r)]})
     save_text(path, json.dumps({"urs": urs_line(results), "models": data},
                                indent=2, sort_keys=True))
