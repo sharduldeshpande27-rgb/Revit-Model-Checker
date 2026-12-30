@@ -468,11 +468,36 @@ def grid_difference(doc, shape, urs_shape):
     return None
 
 
+def segment_names(doc):
+    """{id of a grid segment: name of the multi-segment grid it belongs to}."""
+    names = {}
+    for whole in DB.FilteredElementCollector(doc).OfClass(DB.MultiSegmentGrid):
+        try:
+            for segment_id in whole.GetGridIds():
+                names[id_value(segment_id)] = element_name(whole)
+        except Exception:
+            pass
+    return names
+
+
+def measured_text(doc, shape, grid_id, urs_shape, urs_id):
+    """Where both grids are, so a difference can be checked in Revit."""
+    def written(one):
+        points = one[1:] if one[0] == "line" else one[1:2]
+        return " to ".join("({}, {})".format(format_length(doc, x),
+                                             format_length(doc, y))
+                           for x, y in points)
+    return "Measured: model ID {} {}; URS ID {} {}".format(
+        grid_id, written(shape), urs_id, written(urs_shape))
+
+
 def read_grids(doc):
-    """{name key: (name, [grid elements])}; a split grid can repeat its name."""
+    """{name key: (name, [grid elements])}. The segments of a multi-segment grid
+    are listed together under its name."""
     grids = {}
+    segments = segment_names(doc)
     for grid in DB.FilteredElementCollector(doc).OfClass(DB.Grid):
-        name = element_name(grid)
+        name = segments.get(id_value(grid.Id)) or element_name(grid)
         grids.setdefault(name_key(name), (name, []))[1].append(grid)
     return grids
 
@@ -503,13 +528,16 @@ def get_grids(doc, urs=None):
                 if error:
                     errors.append(error)
                     matches = False
+                    note = measured_text(
+                        doc, shape, id_value(elements[0].Id), urs_shapes[0],
+                        urs["grids"][name_key(name)][2][0])
         elif urs:
             extra += 1
             note = "Not in URS"
         rows.append((grid_label(name), "", errors, note))
     if urs:
-        for key, (name, _) in sorted(urs["grids"].items(),
-                                     key=lambda g: natural_key(g[1][0])):
+        for key, (name, _, _) in sorted(urs["grids"].items(),
+                                        key=lambda g: natural_key(g[1][0])):
             if key not in grids:
                 rows.append((grid_label(name), "",
                              ["In URS, missing in this model"]))
@@ -606,7 +634,8 @@ def read_urs(path, by=BY_SHARED):
             "base": (base.X, base.Y, base.Z) if base else None,
             "levels": dict((name_key(name), (name, value, height(level)))
                            for name, value, _, level in read_levels(doc)),
-            "grids": dict((key, (name, [grid_shape(g, place) for g in elements]))
+            "grids": dict((key, (name, [grid_shape(g, place) for g in elements],
+                                 [id_value(g.Id) for g in elements]))
                           for key, (name, elements) in read_grids(doc).items()),
             "coords": dict(((title, label), (value, text))
                            for title, values in read_coordinates(doc)
@@ -2013,7 +2042,7 @@ def model_issues(r):
         item = "{} {}".format(group, name) if section == "Coordinates" else name
         for text in problem.split(" | ") if problem else []:
             errors.append(["Error", section, item, value, text])
-        if note:
+        if note and not note.startswith("Measured:"):  # that one explains an error
             checks.append(["Check", section, item, value, note])
     if r.get("chosen", {}).get("rooms"):
         for heading in r.get("x_rooms") or []:
