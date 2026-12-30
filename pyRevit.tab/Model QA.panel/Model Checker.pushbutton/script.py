@@ -347,6 +347,47 @@ def urs_remark(extra, skipped=0):
     return ", ".join(parts)
 
 
+# How a model is lined up with the URS file, as when linking in Revit
+BY_SHARED = "Shared Coordinates"
+BY_BASE_POINT = "Project Base Point"
+BY_INTERNAL = "Internal Origin"
+
+
+def base_point_position(doc):
+    """The Project Base Point, measured from the internal origin."""
+    for base in DB.FilteredElementCollector(doc).OfClass(DB.BasePoint):
+        if not base.IsShared:
+            return base.Position
+    raise ValueError("The Project Base Point was not found")
+
+
+def plan_position(doc, by):
+    """A function giving a point's (x, y), measured from the chosen origin."""
+    if by == BY_INTERNAL:
+        return lambda point: (point.X, point.Y)
+    if by == BY_BASE_POINT:
+        origin = base_point_position(doc)
+        return lambda point: (point.X - origin.X, point.Y - origin.Y)
+    location = doc.ActiveProjectLocation
+
+    def shared(point):
+        position = location.GetProjectPosition(point)
+        return position.EastWest, position.NorthSouth
+    return shared
+
+
+def level_height(doc, by):
+    """A function giving a level's height, measured from the chosen origin."""
+    if by == BY_INTERNAL:
+        return lambda level: level.ProjectElevation
+    if by == BY_BASE_POINT:
+        origin = base_point_position(doc)
+        return lambda level: level.ProjectElevation - origin.Z
+    location = doc.ActiveProjectLocation
+    return lambda level: location.GetProjectPosition(
+        DB.XYZ(0, 0, level.ProjectElevation)).Elevation
+
+
 def read_levels(doc):
     """(name, elevation in feet, elevation as shown, element), lowest first."""
     rows = []
@@ -363,12 +404,14 @@ def read_levels(doc):
 def get_levels(doc, urs=None):
     levels = read_levels(doc)
     rows, matches, extra = [], urs is not None, 0
+    height = level_height(doc, urs["by"]) if urs else None
     for name, value, text, level in levels:
         note = ""
         errors = datum_errors(doc, level)
         if urs and name_key(name) in urs["levels"]:
-            error = length_difference(
-                doc, value, text, urs["levels"][name_key(name)][1])
+            # the elevation this level would show if it were at the URS height
+            urs_value = value + urs["levels"][name_key(name)][2] - height(level)
+            error = length_difference(doc, value, text, urs_value)
             if error:
                 errors.append(error)
                 matches = False
@@ -378,7 +421,7 @@ def get_levels(doc, urs=None):
         rows.append((name, text, errors, note))
     if urs:
         known = set(name_key(row[0]) for row in levels)
-        for name, value in sorted(urs["levels"].values(), key=lambda v: v[1]):
+        for name, value, _ in sorted(urs["levels"].values(), key=lambda v: v[1]):
             if name_key(name) not in known:
                 rows.append((name, "", ["In URS ({}), missing in this model".format(
                     format_length(doc, value))]))
@@ -387,19 +430,13 @@ def get_levels(doc, urs=None):
             "remark": urs_remark(extra)}
 
 
-def grid_shape(doc, grid):
-    """Grid position in shared coordinates, as plain numbers."""
-    location = doc.ActiveProjectLocation
-
-    def shared(point):
-        position = location.GetProjectPosition(point)
-        return position.EastWest, position.NorthSouth
-
+def grid_shape(grid, place):
+    """Grid position as plain numbers. place comes from plan_position."""
     curve = grid.Curve
     if isinstance(curve, DB.Line):
-        return ("line", shared(curve.GetEndPoint(0)), shared(curve.GetEndPoint(1)))
+        return ("line", place(curve.GetEndPoint(0)), place(curve.GetEndPoint(1)))
     if isinstance(curve, DB.Arc):
-        return ("arc", shared(curve.Center), curve.Radius)
+        return ("arc", place(curve.Center), curve.Radius)
     return None
 
 
@@ -447,6 +484,7 @@ def grid_label(name):
 def get_grids(doc, urs=None):
     grids = read_grids(doc)
     rows, matches, extra, skipped = [], urs is not None, 0, 0
+    place = plan_position(doc, urs["by"]) if urs else None
     for name, elements in sorted(grids.values(), key=lambda g: natural_key(g[0])):
         errors, note = [], ""
         for element in elements:
@@ -456,7 +494,7 @@ def get_grids(doc, urs=None):
         if urs and name_key(name) in urs["grids"]:
             urs_shapes = urs["grids"][name_key(name)][1]
             # a grid split in segments has no single position to compare
-            shape = grid_shape(doc, elements[0]) if len(elements) == 1 else None
+            shape = grid_shape(elements[0], place) if len(elements) == 1 else None
             if shape is None or len(urs_shapes) != 1 or urs_shapes[0] is None:
                 skipped += 1
                 note = "Position not compared with URS (segmented or special shape)"
@@ -511,12 +549,19 @@ def read_coordinates(doc):
 def get_coordinates(doc, urs=None):
     """Project Base Point and Survey Point: a heading, then N/S, E/W, ..."""
     groups = read_coordinates(doc)
-    rows, matches = [], urs is not None
+    rows, matches, remark = [], urs is not None, ""
+    # N/S, E/W, True North and the Survey Point describe shared coordinates, so
+    # they are only compared when the models are lined up by those
+    by = urs["by"] if urs else None
+    if by == BY_BASE_POINT:  # both base points are the origin: nothing to compare
+        matches, remark = False, "Not compared"
+    elif by == BY_INTERNAL:
+        remark = "Survey Point not compared"
     for title, values in groups:
         rows.append((title,))
         for label, value, text, angle in values:
             errors = []
-            if urs and (title, label) in urs["coords"]:
+            if by == BY_SHARED and (title, label) in urs["coords"]:
                 urs_value, urs_text = urs["coords"][(title, label)]
                 error = None
                 if angle:
@@ -530,17 +575,38 @@ def get_coordinates(doc, urs=None):
                     errors.append(error)
                     matches = False
             rows.append((label, text, errors))
-    return {"rows": rows, "count": len(groups), "matches": matches}
+        if by == BY_INTERNAL and title == "Project Base Point":
+            base = base_point_position(doc)
+            here = (base.X, base.Y, base.Z)
+
+            def written(numbers):
+                return ", ".join("{} {}".format(axis, format_length(doc, number))
+                                 for axis, number in zip("XYZ", numbers))
+
+            errors = []
+            if max(abs(a - b) for a, b in zip(here, urs["base"])) > LENGTH_TOLERANCE:
+                errors.append("URS: {}".format(written(urs["base"])))
+                matches = False
+            rows.append(("From Internal Origin", written(here), errors))
+    return {"rows": rows, "count": len(groups), "matches": matches,
+            "remark": remark}
 
 
-def read_urs(path):
-    """Levels, grids and coordinates of the URS file, as plain values."""
+def read_urs(path, by=BY_SHARED):
+    """Levels, grids and coordinates of the URS file, as plain values.
+
+    by: how the models are lined up (BY_SHARED, BY_BASE_POINT, BY_INTERNAL)."""
     doc, opened_here = open_model(path)
     try:
+        place = plan_position(doc, by)
+        height = level_height(doc, by)
+        base = base_point_position(doc) if by == BY_INTERNAL else None
         return {
-            "levels": dict((name_key(name), (name, value))
-                           for name, value, _, _ in read_levels(doc)),
-            "grids": dict((key, (name, [grid_shape(doc, g) for g in elements]))
+            "by": by,
+            "base": (base.X, base.Y, base.Z) if base else None,
+            "levels": dict((name_key(name), (name, value, height(level)))
+                           for name, value, _, level in read_levels(doc)),
+            "grids": dict((key, (name, [grid_shape(g, place) for g in elements]))
                           for key, (name, elements) in read_grids(doc).items()),
             "coords": dict(((title, label), (value, text))
                            for title, values in read_coordinates(doc)
@@ -1017,6 +1083,18 @@ DIALOG_XAML = """
                       Margin="10,0,0,0" Style="{StaticResource SecondaryButton}"
                       Click="urs_click"/>
             </Grid>
+            <StackPanel x:Name="pnlUrsBy" Margin="0,0,0,10" Visibility="Collapsed">
+              <TextBlock Text="Compare with URS by" FontSize="12"
+                         Foreground="#4B5563" Margin="0,0,0,6"/>
+              <StackPanel Orientation="Horizontal">
+                <RadioButton x:Name="rbShared" GroupName="UrsBy" IsChecked="True"
+                             Content="Shared Coordinates" FontSize="12" Margin="0,0,14,0"/>
+                <RadioButton x:Name="rbBasePoint" GroupName="UrsBy"
+                             Content="Project Base Point" FontSize="12" Margin="0,0,14,0"/>
+                <RadioButton x:Name="rbInternal" GroupName="UrsBy"
+                             Content="Internal Origin" FontSize="12"/>
+              </StackPanel>
+            </StackPanel>
           </StackPanel>
         </Border>
 
@@ -1150,6 +1228,14 @@ class CheckerDialog(forms.WPFWindow):
     def urs_toggled(self, sender, args):
         self.gridUrs.Visibility = (Visibility.Visible if self.chkUrs.IsChecked
                                    else Visibility.Collapsed)
+        self.pnlUrsBy.Visibility = self.gridUrs.Visibility
+
+    def chosen_urs_by(self):
+        if self.rbInternal.IsChecked:
+            return BY_INTERNAL
+        if self.rbBasePoint.IsChecked:
+            return BY_BASE_POINT
+        return BY_SHARED
 
     def choose_urs_path(self):
         picked = forms.pick_file(file_ext="rvt")
@@ -1288,10 +1374,11 @@ class CheckerDialog(forms.WPFWindow):
         if self.chkUrs.IsChecked and (chosen["levels"] or chosen["grids"]
                                       or chosen["coords"]):
             urs_info["urs_name"] = os.path.basename(self.urs_path)
+            urs_info["urs_by"] = self.chosen_urs_by()
             self.set_progress(0, len(files), "Reading URS file: {}".format(
                 urs_info["urs_name"]))
             try:
-                urs = read_urs(self.urs_path)
+                urs = read_urs(self.urs_path, urs_info["urs_by"])
             except Exception as ex:
                 urs_info["urs_error"] = "{}".format(ex)
 
@@ -1486,8 +1573,7 @@ def print_blocks(output, results):
     elif first.get("urs_name"):
         output.print_html(
             "<div style='{}margin:14px 0 0 0; font-size:12px; color:#6b7280'>"
-            "Compared with URS file: {}</div>".format(
-                FONT, esc(first["urs_name"])))
+            "{}</div>".format(FONT, esc(urs_line(results))))
     output.print_html(
         "<div style='{}margin:14px 0 0 0; font-size:12px; color:#2563eb'>"
         "<span onclick=\"{}\" style='cursor:pointer; margin-right:14px'>"
@@ -1806,7 +1892,8 @@ def urs_line(results):
         return "Could not read the URS file, nothing was compared with it: {} ({})".format(
             first["urs_error"], first["urs_name"])
     if first.get("urs_name"):
-        return "Compared with URS file: {}".format(first["urs_name"])
+        return "Compared with URS file: {} (by {})".format(
+            first["urs_name"], first.get("urs_by", BY_SHARED))
     return ""
 
 

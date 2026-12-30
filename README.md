@@ -54,7 +54,7 @@ pyrevit extend ui "ModelChecker" https://github.com/sharduldeshpande27-rgb/Revit
 1. In the pyRevit tab, click **Model Checker**.
 2. Click **Browse** and pick one or more models. You can browse several times, from different folders, and the selection adds up. Use the small x to remove a model.
 3. Under **Check**, untick anything you don't need.
-4. Optionally switch on **Compare levels, grids and coordinates with URS file** and pick the URS model.
+4. Optionally switch on **Compare levels, grids and coordinates with URS file** and pick the URS model. Then choose how to line the models up: Shared Coordinates, Project Base Point, or Internal Origin (for models that were never shared).
 5. **Export results to Excel** is on by default. Choose where to save the file, or switch it off.
 6. Click **Run check**.
 
