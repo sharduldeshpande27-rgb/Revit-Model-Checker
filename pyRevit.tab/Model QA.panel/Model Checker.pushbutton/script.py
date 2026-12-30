@@ -480,17 +480,6 @@ def segment_names(doc):
     return names
 
 
-def measured_text(doc, shape, grid_id, urs_shape, urs_id):
-    """Where both grids are, so a difference can be checked in Revit."""
-    def written(one):
-        points = one[1:] if one[0] == "line" else one[1:2]
-        return " to ".join("({}, {})".format(format_length(doc, x),
-                                             format_length(doc, y))
-                           for x, y in points)
-    return "Measured: model ID {} {}; URS ID {} {}".format(
-        grid_id, written(shape), urs_id, written(urs_shape))
-
-
 def read_grids(doc):
     """{name key: (name, [grid elements])}. The segments of a multi-segment grid
     are listed together under its name."""
@@ -528,16 +517,13 @@ def get_grids(doc, urs=None):
                 if error:
                     errors.append(error)
                     matches = False
-                    note = measured_text(
-                        doc, shape, id_value(elements[0].Id), urs_shapes[0],
-                        urs["grids"][name_key(name)][2][0])
         elif urs:
             extra += 1
             note = "Not in URS"
         rows.append((grid_label(name), "", errors, note))
     if urs:
-        for key, (name, _, _) in sorted(urs["grids"].items(),
-                                        key=lambda g: natural_key(g[1][0])):
+        for key, (name, _) in sorted(urs["grids"].items(),
+                                     key=lambda g: natural_key(g[1][0])):
             if key not in grids:
                 rows.append((grid_label(name), "",
                              ["In URS, missing in this model"]))
@@ -634,8 +620,7 @@ def read_urs(path, by=BY_SHARED):
             "base": (base.X, base.Y, base.Z) if base else None,
             "levels": dict((name_key(name), (name, value, height(level)))
                            for name, value, _, level in read_levels(doc)),
-            "grids": dict((key, (name, [grid_shape(g, place) for g in elements],
-                                 [id_value(g.Id) for g in elements]))
+            "grids": dict((key, (name, [grid_shape(g, place) for g in elements]))
                           for key, (name, elements) in read_grids(doc).items()),
             "coords": dict(((title, label), (value, text))
                            for title, values in read_coordinates(doc)
@@ -815,9 +800,12 @@ def normal_path(path):
     return os.path.normcase(os.path.normpath(path))
 
 
-def find_open_document(path):
+def find_open_document(path, linked=False):
+    """The document in Revit's memory for this path. Copies loaded as a link are
+    separate: they can be older than the file on disk."""
     for doc in HOST_APP.app.Documents:
-        if doc.PathName and normal_path(doc.PathName) == normal_path(path):
+        if (doc.PathName and bool(doc.IsLinked) == linked
+                and normal_path(doc.PathName) == normal_path(path)):
             return doc
     return None
 
@@ -832,7 +820,16 @@ def open_model(path):
         DB.DetachFromCentralOption.DetachAndPreserveWorksets
     options.Audit = False
     model_path = DB.ModelPathUtils.ConvertUserVisiblePathToModelPath(path)
-    return HOST_APP.app.OpenDocumentFile(model_path, options), True
+    try:
+        doc = HOST_APP.app.OpenDocumentFile(model_path, options)
+    except Exception:
+        # Revit may refuse a file that is loaded as a link: read that copy then
+        doc = find_open_document(path, linked=True)
+        if doc is None:
+            raise
+    if doc.IsLinked:  # belongs to another open model, so never close it
+        return doc, False
+    return doc, True
 
 
 def check_file(path, chosen=None, urs=None):
@@ -2042,7 +2039,7 @@ def model_issues(r):
         item = "{} {}".format(group, name) if section == "Coordinates" else name
         for text in problem.split(" | ") if problem else []:
             errors.append(["Error", section, item, value, text])
-        if note and not note.startswith("Measured:"):  # that one explains an error
+        if note:
             checks.append(["Check", section, item, value, note])
     if r.get("chosen", {}).get("rooms"):
         for heading in r.get("x_rooms") or []:
